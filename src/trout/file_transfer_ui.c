@@ -820,6 +820,7 @@ trout_transfer_request_enqueue(trout_window *window, GPtrArray *operations, trou
     queue_scroller = gtk_scrolled_window_new();
     window->transfer_queue_scroller = queue_scroller;
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(queue_scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(queue_scroller), TRUE);
     queue_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     window->transfer_queue_list = queue_list;
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(queue_scroller), queue_list);
@@ -953,6 +954,27 @@ trout_transfer_request_worker(GTask *task, gpointer source_object, gpointer task
   (void)source_object;
 }
 
+static void
+trout_transfer_request_refresh_rename(trout_transfer_request *request)
+{
+  trout_file_transfer_pair *pair;
+  GFile *source_file;
+  GFile *destination_file;
+  GtkWidget *page;
+  trout_tab *tab;
+  int index;
+  pair = g_ptr_array_index(request->operations, 0);
+  source_file = trout_file_transfer_pair_get_source(pair);
+  destination_file = trout_file_transfer_pair_get_destination(pair);
+  index = 0;
+  while (index < gtk_notebook_get_n_pages(GTK_NOTEBOOK(request->window->notebook))) {
+    page = gtk_notebook_get_nth_page(GTK_NOTEBOOK(request->window->notebook), index);
+    tab = g_object_get_data(G_OBJECT(page), "trout_tab");
+    trout_tab_refresh_directory_after_rename(tab, source_file, destination_file);
+    index += 1;
+  }
+}
+
 void
 trout_transfer_request_complete(GObject *source, GAsyncResult *result, gpointer user_data)
 {
@@ -996,6 +1018,8 @@ trout_transfer_request_complete(GObject *source, GAsyncResult *result, gpointer 
     if (request->window->transfer_dialog != 0) g_object_set_data(G_OBJECT(request->window->transfer_dialog), "trout_transfer_incomplete", GINT_TO_POINTER(1));
     trout_transfer_queue_add_notice(request, outcome == trout_file_transfer_partial ? "Partially completed; some entries were skipped." : "Skipped; no entries were transferred.");
   }
+  if (error == 0 && outcome == trout_file_transfer_complete && request->operation == trout_file_operation_rename)
+    trout_transfer_request_refresh_rename(request);
   if (error != 0) g_error_free(error);
   trout_transfer_request_finish(request);
   trout_transfer_request_destroy(request);

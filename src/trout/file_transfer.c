@@ -9,7 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define trout_transfer_attributes "standard::name,standard::type,standard::size,id::filesystem,id::file,unix::device,unix::inode,unix::mode,unix::is-mountpoint,time::modified,time::modified-usec,time::modified-nsec,time::access,time::access-usec,time::access-nsec"
+#define trout_transfer_attributes "standard::name,standard::type,standard::size,id::filesystem,id::file,unix::device,unix::inode,unix::mode,unix::is-mountpoint,time::modified,time::access"
 #define trout_transfer_unit ((goffset)1000000)
 #define trout_transfer_flags (G_FILE_COPY_NOFOLLOW_SYMLINKS | G_FILE_COPY_ALL_METADATA)
 
@@ -143,9 +143,7 @@ trout_transfer_same_info(GFileInfo *first, GFileInfo *second, gboolean *same, GE
      * entries also detect ordinary in-place changes during a long copy. */
     if (*same && g_file_info_get_file_type(first) != G_FILE_TYPE_DIRECTORY) {
       *same = g_file_info_get_size(first) == g_file_info_get_size(second) &&
-          g_file_info_get_attribute_uint64(first, G_FILE_ATTRIBUTE_TIME_MODIFIED) == g_file_info_get_attribute_uint64(second, G_FILE_ATTRIBUTE_TIME_MODIFIED) &&
-          g_file_info_get_attribute_uint32(first, G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC) == g_file_info_get_attribute_uint32(second, G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC) &&
-          g_file_info_get_attribute_uint32(first, "time::modified-nsec") == g_file_info_get_attribute_uint32(second, "time::modified-nsec");
+          g_file_info_get_attribute_uint64(first, G_FILE_ATTRIBUTE_TIME_MODIFIED) == g_file_info_get_attribute_uint64(second, G_FILE_ATTRIBUTE_TIME_MODIFIED);
     }
   }
   g_free(a);
@@ -438,8 +436,8 @@ static gboolean
 trout_transfer_directory_metadata(trout_transfer_node *node, GCancellable *cancellable, GError **error)
 {
   static const char *attributes[] = {
-    G_FILE_ATTRIBUTE_TIME_ACCESS, G_FILE_ATTRIBUTE_TIME_ACCESS_USEC, "time::access-nsec",
-    G_FILE_ATTRIBUTE_TIME_MODIFIED, G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC, "time::modified-nsec",
+    G_FILE_ATTRIBUTE_TIME_ACCESS,
+    G_FILE_ATTRIBUTE_TIME_MODIFIED,
     G_FILE_ATTRIBUTE_UNIX_MODE
   };
   GFileAttributeInfoList *settable;

@@ -42,7 +42,7 @@
   "gridview.trout_compact { padding: 3px; border-spacing: 6px 0; }" \
   "gridview.trout_compact > child, gridview.trout_compact > child box { min-height: 0; margin: 0; padding: 0; border-width: 0; border-spacing: 0; }" \
   "gridview.trout_compact label { min-height: 0; margin: 0; padding: 0; }"
-#define trout_directory_attributes "standard::name,standard::display-name,standard::type,standard::icon,standard::fast-content-type,standard::is-hidden,standard::size,time::modified,time::modified-usec"
+#define trout_directory_attributes "standard::name,standard::display-name,standard::type,standard::icon,standard::fast-content-type,standard::is-hidden,standard::size,time::modified"
 
 typedef struct trout_window trout_window;
 typedef struct trout_tab trout_tab;
@@ -152,7 +152,6 @@ struct trout_tab {
   gboolean directory_dirty;
   gboolean directory_initialized;
   gboolean directory_transition;
-  gboolean directory_has_thumbnailable_file;
   gboolean directory_scroll_pending;
   GString *typeahead_prefix;
   gboolean completion_has_suffix;
@@ -335,6 +334,7 @@ void trout_tab_set_sort_order(trout_tab *tab, guint sort_order);
 void trout_tab_save_directory_selection(trout_tab *tab);
 void trout_tab_restore_directory_selection(trout_tab *tab);
 void trout_tab_schedule_directory_refresh(trout_tab *tab);
+void trout_tab_refresh_directory_after_rename(trout_tab *tab, GFile *source, GFile *destination);
 void trout_tab_refresh_directory_now(trout_tab *tab);
 gboolean trout_tab_refresh_directory_timeout(gpointer user_data);
 void trout_window_add_tab(trout_window *window, GFile *directory);
