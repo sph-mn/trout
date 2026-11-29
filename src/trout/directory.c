@@ -316,6 +316,7 @@ trout_tab_refresh_directory_snapshot(trout_tab *tab)
   guint added_index;
   gboolean items_match;
   gboolean initial_load;
+  gboolean has_thumbnailable_files;
   tab->directory_dirty = FALSE;
   tab->directory_refresh_immediate = FALSE;
   initial_load = !tab->directory_initialized;
@@ -323,23 +324,30 @@ trout_tab_refresh_directory_snapshot(trout_tab *tab)
   snapshot = g_ptr_array_new_with_free_func(g_object_unref);
   item_count = g_list_model_get_n_items(G_LIST_MODEL(tab->directory_list));
   added_index = 0;
+  has_thumbnailable_files = FALSE;
   while (added_index < item_count) {
-    g_ptr_array_add(snapshot, g_list_model_get_item(G_LIST_MODEL(tab->directory_list), added_index));
+    file_info = g_list_model_get_item(G_LIST_MODEL(tab->directory_list), added_index);
+    if (initial_load && trout_thumbnailer_file_info_is_thumbnailable(tab->window->thumbnailer, file_info)) {
+      has_thumbnailable_files = TRUE;
+    }
+    g_ptr_array_add(snapshot, file_info);
     added_index += 1;
   }
   if (initial_load) {
     if (trout_thumbnailer_schedule_directory_info(tab->window->thumbnailer, tab->directory, snapshot) != trout_status_success) {
       g_debug("Could not queue thumbnail directory scan");
     }
-    added_index = 0;
-    while (added_index < snapshot->len) {
-      file_info = g_ptr_array_index(snapshot, added_index);
-      if (g_file_info_get_file_type(file_info) == G_FILE_TYPE_DIRECTORY &&
-          trout_thumbnailer_schedule_directory(tab->window->thumbnailer,
-              G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"))) != trout_status_success) {
-        g_debug("Could not queue thumbnail directory %s", g_file_info_get_name(file_info));
+    if (has_thumbnailable_files) {
+      added_index = 0;
+      while (added_index < snapshot->len) {
+        file_info = g_ptr_array_index(snapshot, added_index);
+        if (g_file_info_get_file_type(file_info) == G_FILE_TYPE_DIRECTORY &&
+            trout_thumbnailer_schedule_directory(tab->window->thumbnailer,
+                G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"))) != trout_status_success) {
+          g_debug("Could not queue thumbnail directory %s", g_file_info_get_name(file_info));
+        }
+        added_index += 1;
       }
-      added_index += 1;
     }
   }
   old_item_count = g_list_model_get_n_items(G_LIST_MODEL(tab->display_list));
@@ -361,17 +369,17 @@ trout_tab_refresh_directory_snapshot(trout_tab *tab)
   }
   if (prefix == old_item_count && prefix == snapshot->len) {
     g_ptr_array_unref(snapshot);
-    trout_tab_restore_directory_scroll(tab);
+    if (!initial_load) trout_tab_restore_directory_scroll(tab);
     trout_tab_restore_directory_selection(tab);
     return;
   }
   trout_tab_save_directory_selection(tab);
   added_count = snapshot->len - prefix - suffix;
   added_items = added_count != 0 ? snapshot->pdata + prefix : 0;
-  trout_tab_save_directory_scroll(tab);
+  if (!initial_load) trout_tab_save_directory_scroll(tab);
   g_list_store_splice(tab->display_list, prefix, old_item_count - prefix - suffix, added_items, added_count);
   g_ptr_array_unref(snapshot);
-  trout_tab_restore_directory_scroll(tab);
+  if (!initial_load) trout_tab_restore_directory_scroll(tab);
   trout_tab_restore_directory_selection(tab);
 }
 
@@ -682,6 +690,7 @@ trout_tab_set_directory(trout_tab *tab, GFile *directory)
   if (directory_changed) {
     trout_tab_discard_directory_snapshot(tab);
     gtk_adjustment_set_value(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(tab->scrolled_window)), 0.0);
+    gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(tab->scrolled_window)), 0.0);
     trout_tab_update_directory_monitor(tab);
     trout_tab_update_free_space(tab);
     if (tab->directory_selection != 0) {
@@ -947,6 +956,40 @@ trout_tab_on_completion_data(GFilenameCompleter *completer, gpointer user_data)
 }
 
 void
+trout_tab_update_entry_size(trout_tab *tab, GtkListItem *list_item)
+{
+  GtkWidget *image;
+  GtkWidget *overlay;
+  GtkPicture *picture;
+  GdkPaintable *paintable;
+  image = g_object_get_data(G_OBJECT(list_item), "trout_image");
+  picture = g_object_get_data(G_OBJECT(list_item), "trout_picture");
+  overlay = gtk_widget_get_parent(image);
+  gtk_image_set_pixel_size(GTK_IMAGE(image), tab->icon_size);
+  gtk_widget_set_size_request(image, tab->icon_size, tab->icon_size);
+  gtk_widget_set_size_request(GTK_WIDGET(picture), tab->icon_size, tab->icon_size);
+  gtk_widget_set_size_request(overlay, tab->icon_size, tab->icon_size);
+  gtk_overlay_set_measure_overlay(GTK_OVERLAY(overlay), GTK_WIDGET(picture), FALSE);
+  paintable = gtk_picture_get_paintable(picture);
+  gtk_widget_set_visible(image, paintable == 0);
+}
+
+void
+trout_tab_on_picture_paintable_changed(GtkPicture *picture, GParamSpec *property, gpointer user_data)
+{
+  trout_tab *tab;
+  GtkWidget *overlay;
+  GtkWidget *row;
+  GtkListItem *list_item;
+  tab = user_data;
+  overlay = gtk_widget_get_parent(GTK_WIDGET(picture));
+  row = gtk_widget_get_parent(overlay);
+  list_item = g_object_get_data(G_OBJECT(row), "trout_list_item");
+  trout_tab_update_entry_size(tab, list_item);
+  (void)property;
+}
+
+void
 trout_tab_factory_setup(GtkSignalListItemFactory *factory, GtkListItem *list_item, gpointer user_data)
 {
   trout_tab *tab;
@@ -962,15 +1005,11 @@ trout_tab_factory_setup(GtkSignalListItemFactory *factory, GtkListItem *list_ite
   tab = user_data;
   row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, trout_icon_label_spacing);
   image = gtk_image_new();
-  gtk_image_set_pixel_size(GTK_IMAGE(image), tab->icon_size);
-  gtk_widget_set_size_request(image, tab->icon_size, tab->icon_size);
   overlay = gtk_overlay_new();
   gtk_overlay_set_child(GTK_OVERLAY(overlay), image);
-  gtk_widget_set_size_request(overlay, tab->icon_size, tab->icon_size);
   picture = gtk_picture_new();
   gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
   gtk_widget_set_can_target(picture, FALSE);
-  gtk_widget_set_size_request(picture, tab->icon_size, tab->icon_size);
   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), picture);
   gtk_overlay_set_measure_overlay(GTK_OVERLAY(overlay), picture, FALSE);
   label = gtk_label_new(0);
@@ -984,6 +1023,8 @@ trout_tab_factory_setup(GtkSignalListItemFactory *factory, GtkListItem *list_ite
   g_object_set_data(G_OBJECT(list_item), "trout_image", image);
   g_object_set_data(G_OBJECT(list_item), "trout_picture", picture);
   g_object_set_data(G_OBJECT(list_item), "trout_label", label);
+  g_signal_connect(picture, "notify::paintable", G_CALLBACK(trout_tab_on_picture_paintable_changed), tab);
+  trout_tab_update_entry_size(tab, list_item);
   context_click = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(context_click), GDK_BUTTON_SECONDARY);
   g_signal_connect(context_click, "pressed", G_CALLBACK(trout_tab_on_entry_context_pressed), tab);
@@ -1026,13 +1067,9 @@ trout_tab_factory_bind(GtkSignalListItemFactory *factory, GtkListItem *list_item
   picture = g_object_get_data(G_OBJECT(list_item), "trout_picture");
   label = g_object_get_data(G_OBJECT(list_item), "trout_label");
   icon = g_file_info_get_icon(file_info);
-  gtk_widget_set_visible(image, TRUE);
   gtk_image_set_from_gicon(GTK_IMAGE(image), icon);
-  gtk_image_set_pixel_size(GTK_IMAGE(image), tab->icon_size);
-  gtk_widget_set_size_request(image, tab->icon_size, tab->icon_size);
-  gtk_widget_set_size_request(gtk_widget_get_parent(image), tab->icon_size, tab->icon_size);
-  gtk_widget_set_size_request(GTK_WIDGET(picture), tab->icon_size, tab->icon_size);
   gtk_picture_set_paintable(picture, 0);
+  trout_tab_update_entry_size(tab, list_item);
   file_type = g_file_info_get_file_type(file_info);
   name = (char *)g_file_info_get_display_name(file_info);
   gtk_label_set_text(GTK_LABEL(label), name);

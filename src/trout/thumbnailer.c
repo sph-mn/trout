@@ -20,7 +20,7 @@
 #define trout_thumbnail_task_scan 4
 #define trout_thumbnail_jpeg_quality 12
 #define trout_thumbnail_update_batch_size 400
-#define trout_thumbnail_update_delay_milliseconds 100
+#define trout_thumbnail_update_delay_milliseconds 400
 
 typedef struct trout_thumbnail_task trout_thumbnail_task;
 typedef struct trout_thumbnail_update trout_thumbnail_update;
@@ -84,21 +84,18 @@ void trout_thumbnailer_scan_directory(trout_thumbnail_task *task);
 status_t trout_thumbnailer_process_file(trout_thumbnail_task *task);
 status_t trout_thumbnailer_generate_file(trout_thumbnail_task *task, char *path, GFileInfo *file_info, char *cache_path);
 status_t trout_thumbnailer_generate_video(char *path, GdkPixbuf **pixbuf_out);
-status_t trout_thumbnailer_new_temp_path(trout_thumbnailer *thumbnailer, char **path_out);
-status_t trout_thumbnailer_save_pixbuf(trout_thumbnailer *thumbnailer, GdkPixbuf *pixbuf, char *cache_path, char *path, GFileInfo *file_info);
+status_t trout_thumbnailer_save_pixbuf(GdkPixbuf *pixbuf, char *cache_path, char *path, GFileInfo *file_info);
 GdkPixbuf *trout_thumbnailer_scale_pixbuf(GdkPixbuf *pixbuf);
-gboolean trout_thumbnailer_cache_valid(GFileInfo *cache_info, GFileInfo *source_info);
 guint trout_thumbnailer_file_kind(trout_thumbnailer *thumbnailer, char *name);
 gboolean trout_thumbnailer_has_pictures(trout_thumbnailer *thumbnailer, char *path);
 status_t trout_thumbnailer_schedule_file(trout_thumbnailer *thumbnailer, GFile *file, char *cache_path, GFileInfo *file_info, guint kind);
 status_t trout_thumbnailer_schedule_cache_load(trout_thumbnailer *thumbnailer, char *path, char *cache_path, guint kind);
 status_t trout_thumbnailer_schedule_file_task(trout_thumbnailer *thumbnailer, trout_thumbnail_task *task, gboolean regenerate);
 char *trout_thumbnailer_cache_directory_path(trout_thumbnailer *thumbnailer, char *directory_path);
-char *trout_thumbnailer_cache_file_path(char *cache_directory_path, char *file_path);
+char *trout_thumbnailer_cache_file_path(char *cache_directory_path, char *name);
 gboolean trout_thumbnailer_directory_mtime(char *path, guint64 *seconds);
 gboolean trout_thumbnailer_set_directory_mtime(char *path, guint64 seconds);
-GHashTable *trout_thumbnailer_read_cache_directory(char *path, gboolean read_mtimes, gboolean *read_complete);
-void trout_thumbnailer_scan_file(trout_thumbnail_task *task, GFile *directory, GFileInfo *file_info, char *cache_directory_path, GHashTable *cache_entries, GHashTable *expected_entries, GHashTable *valid_files, gboolean directory_changed, gboolean *validation_complete);
+void trout_thumbnailer_scan_file(trout_thumbnail_task *task, GFile *directory, GFileInfo *file_info, int *cache_directory_fd, char *cache_directory_path, GHashTable *valid_files, gboolean directory_changed, gboolean *validation_complete);
 void trout_thumbnailer_publish_texture(trout_thumbnailer *thumbnailer, char *path, GdkTexture *texture);
 gboolean trout_thumbnailer_deliver_updates(gpointer user_data);
 void trout_thumbnailer_update_destroy(trout_thumbnail_update *update);
@@ -337,9 +334,7 @@ trout_thumbnailer_bind_picture(trout_thumbnailer *thumbnailer, GFile *file, char
     g_hash_table_insert(thumbnailer->pictures, g_strdup(path), pictures);
   }
   g_ptr_array_add(pictures, picture);
-  if (!g_hash_table_contains(thumbnailer->pending_directories, directory_path)) {
-    cache_path = g_strdup(g_hash_table_lookup(thumbnailer->cached_files, path));
-  }
+  cache_path = g_strdup(g_hash_table_lookup(thumbnailer->cached_files, path));
   g_mutex_unlock(&thumbnailer->mutex);
   g_object_set_data_full(G_OBJECT(picture), "trout_thumbnail_path", g_strdup(path), g_free);
   if (cache_path != 0) {
@@ -462,17 +457,9 @@ trout_thumbnailer_cache_directory_path(trout_thumbnailer *thumbnailer, char *dir
 }
 
 char *
-trout_thumbnailer_cache_file_path(char *cache_directory_path, char *file_path)
+trout_thumbnailer_cache_file_path(char *cache_directory_path, char *name)
 {
-  char *checksum;
-  char *name;
-  char *path;
-  checksum = g_compute_checksum_for_string(G_CHECKSUM_MD5, file_path, -1);
-  name = g_strconcat(checksum, ".jpg", (char *)0);
-  path = g_build_filename(cache_directory_path, name, (char *)0);
-  g_free(checksum);
-  g_free(name);
-  return path;
+  return g_build_filename(cache_directory_path, name, (char *)0);
 }
 
 gboolean
@@ -491,44 +478,6 @@ trout_thumbnailer_set_directory_mtime(char *path, guint64 seconds)
   times[0].tv_nsec = UTIME_OMIT;
   times[1].tv_sec = (time_t)seconds;
   return utimensat(AT_FDCWD, path, times, 0) == 0;
-}
-
-GHashTable *
-trout_thumbnailer_read_cache_directory(char *path, gboolean read_mtimes, gboolean *read_complete)
-{
-  GFile *directory;
-  GFileEnumerator *enumerator;
-  GFileInfo *file_info;
-  GHashTable *entries;
-  GError *error;
-  const char *attributes;
-  char *name;
-  entries = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
-  *read_complete = FALSE;
-  directory = g_file_new_for_path(path);
-  error = 0;
-  attributes = read_mtimes ? "standard::name,time::modified" : "standard::name";
-  enumerator = g_file_enumerate_children(directory, attributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, 0, &error);
-  if (enumerator == 0) {
-    if (error != 0) {
-      g_debug("Could not enumerate thumbnail cache %s: %s", path, error->message);
-      g_error_free(error);
-    }
-    g_object_unref(directory);
-    return entries;
-  }
-  while ((file_info = g_file_enumerator_next_file(enumerator, 0, &error)) != 0) {
-    name = (char *)g_file_info_get_name(file_info);
-    g_hash_table_insert(entries, g_strdup(name), file_info);
-  }
-  if (error != 0) {
-    g_debug("Could not finish enumerating thumbnail cache %s: %s", path, error->message);
-    g_error_free(error);
-  } else *read_complete = TRUE;
-  g_file_enumerator_close(enumerator, 0, 0);
-  g_object_unref(enumerator);
-  g_object_unref(directory);
-  return entries;
 }
 
 void
@@ -582,15 +531,6 @@ trout_thumbnailer_get_source_info(GFile *file, GFileInfo *file_info, GError **er
   return g_file_query_info(file, "standard::type,time::modified", G_FILE_QUERY_INFO_NONE, 0, error);
 }
 
-gboolean
-trout_thumbnailer_cache_valid(GFileInfo *cache_info, GFileInfo *source_info)
-{
-  return cache_info != 0 && g_file_info_has_attribute(cache_info, "time::modified") &&
-      g_file_info_has_attribute(source_info, "time::modified") &&
-      g_file_info_get_attribute_uint64(cache_info, "time::modified") ==
-          g_file_info_get_attribute_uint64(source_info, "time::modified");
-}
-
 static void
 trout_thumbnailer_update_cache_index(trout_thumbnailer *thumbnailer, char *directory_path, GHashTable *valid_files)
 {
@@ -614,22 +554,25 @@ trout_thumbnailer_update_cache_index(trout_thumbnailer *thumbnailer, char *direc
 }
 
 void
-trout_thumbnailer_scan_file(trout_thumbnail_task *task, GFile *directory, GFileInfo *file_info, char *cache_directory_path, GHashTable *cache_entries, GHashTable *expected_entries, GHashTable *valid_files, gboolean directory_changed, gboolean *validation_complete)
+trout_thumbnailer_scan_file(trout_thumbnail_task *task, GFile *directory, GFileInfo *file_info, int *cache_directory_fd, char *cache_directory_path, GHashTable *valid_files, gboolean directory_changed, gboolean *validation_complete)
 {
   GFile *file;
   GFileInfo *source_info;
-  GFileInfo *cache_info;
   GError *error;
   char *name;
   char *path;
   char *cache_path;
-  char *cache_name;
   GFile *info_file;
+  struct stat cache_info;
   guint kind;
   gboolean cached;
   name = (char *)g_file_info_get_name(file_info);
   kind = trout_thumbnailer_file_kind(task->thumbnailer, name);
   if (kind == 0) return;
+  if (*cache_directory_fd == -2) {
+    *validation_complete = FALSE;
+    return;
+  }
   info_file = G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"));
   file = info_file != 0 ? g_object_ref(info_file) : g_file_get_child(directory, name);
   path = g_file_get_path(file);
@@ -637,15 +580,8 @@ trout_thumbnailer_scan_file(trout_thumbnail_task *task, GFile *directory, GFileI
     g_object_unref(file);
     return;
   }
-  cache_path = trout_thumbnailer_cache_file_path(cache_directory_path, path);
-  cache_name = g_path_get_basename(cache_path);
-  g_hash_table_add(expected_entries, g_strdup(cache_name));
-  cache_info = g_hash_table_lookup(cache_entries, cache_name);
-  cached = cache_info != 0;
   source_info = 0;
-  if (cached && !directory_changed) {
-    g_hash_table_replace(valid_files, g_strdup(path), g_strdup(cache_path));
-  } else {
+  if (*cache_directory_fd == -1) {
     error = 0;
     source_info = trout_thumbnailer_get_source_info(file, file_info, &error);
     if (source_info == 0) {
@@ -654,13 +590,65 @@ trout_thumbnailer_scan_file(trout_thumbnail_task *task, GFile *directory, GFileI
         g_debug("Could not inspect thumbnail source %s: %s", path, error->message);
         g_error_free(error);
       }
-    } else if (g_file_info_get_file_type(source_info) != G_FILE_TYPE_REGULAR) {
-      if (cached) g_unlink(cache_path);
-    } else if (cached && trout_thumbnailer_cache_valid(cache_info, source_info)) {
-      g_hash_table_replace(valid_files, g_strdup(path), g_strdup(cache_path));
-    } else {
-      if (cached) g_unlink(cache_path);
-      if (trout_thumbnailer_schedule_file(task->thumbnailer, file, cache_path, source_info, kind) != trout_status_success) {
+      g_free(path);
+      g_object_unref(file);
+      return;
+    }
+    if (g_file_info_get_file_type(source_info) != G_FILE_TYPE_REGULAR) {
+      g_object_unref(source_info);
+      g_free(path);
+      g_object_unref(file);
+      return;
+    }
+    if (g_mkdir_with_parents(cache_directory_path, 0700) != 0) {
+      g_debug("Could not create thumbnail cache directory %s: %s", cache_directory_path, g_strerror(errno));
+      *cache_directory_fd = -2;
+      *validation_complete = FALSE;
+      g_object_unref(source_info);
+      g_free(path);
+      g_object_unref(file);
+      return;
+    }
+    *cache_directory_fd = open(cache_directory_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (*cache_directory_fd < 0) {
+      g_debug("Could not open thumbnail cache directory %s: %s", cache_directory_path, g_strerror(errno));
+      *cache_directory_fd = -2;
+      *validation_complete = FALSE;
+      g_object_unref(source_info);
+      g_free(path);
+      g_object_unref(file);
+      return;
+    }
+  }
+  cache_path = trout_thumbnailer_cache_file_path(cache_directory_path, name);
+  cached = fstatat(*cache_directory_fd, name, &cache_info, AT_SYMLINK_NOFOLLOW) == 0;
+  if (!cached && errno != ENOENT) {
+    *validation_complete = FALSE;
+    g_debug("Could not inspect cached thumbnail %s: %s", cache_path, g_strerror(errno));
+    if (source_info != 0) g_object_unref(source_info);
+    g_free(cache_path);
+    g_free(path);
+    g_object_unref(file);
+    return;
+  }
+  if (cached && !directory_changed) {
+    g_hash_table_replace(valid_files, g_strdup(path), g_strdup(cache_path));
+  } else {
+    if (source_info == 0) {
+      error = 0;
+      source_info = trout_thumbnailer_get_source_info(file, file_info, &error);
+    }
+    if (source_info == 0) {
+      *validation_complete = FALSE;
+      if (error != 0) {
+        g_debug("Could not inspect thumbnail source %s: %s", path, error->message);
+        g_error_free(error);
+      }
+    } else if (g_file_info_get_file_type(source_info) == G_FILE_TYPE_REGULAR) {
+      if (cached && (guint64)cache_info.st_mtim.tv_sec ==
+          g_file_info_get_attribute_uint64(source_info, "time::modified")) {
+        g_hash_table_replace(valid_files, g_strdup(path), g_strdup(cache_path));
+      } else if (trout_thumbnailer_schedule_file(task->thumbnailer, file, cache_path, source_info, kind) != trout_status_success) {
         g_debug("Could not queue thumbnail generation for %s", path);
         *validation_complete = FALSE;
       } else {
@@ -669,7 +657,6 @@ trout_thumbnailer_scan_file(trout_thumbnail_task *task, GFile *directory, GFileI
     }
     if (source_info != 0) g_object_unref(source_info);
   }
-  g_free(cache_name);
   g_free(cache_path);
   g_free(path);
   g_object_unref(file);
@@ -680,21 +667,20 @@ trout_thumbnailer_scan_directory(trout_thumbnail_task *task)
 {
   GFileEnumerator *enumerator;
   GFileInfo *file_info;
-  GHashTable *cache_entries;
-  GHashTable *expected_entries;
   GHashTable *valid_files;
   GHashTableIter iterator;
   GError *error;
   char *cache_directory_path;
   char *attributes;
-  char *name;
   guint64 directory_seconds;
   guint64 cached_seconds;
   trout_thumbnail_directory_scan *scan;
   guint index;
   gboolean directory_changed;
+  gboolean cache_directory_exists;
   gboolean succeeded;
-  gboolean cache_read_complete;
+  int cache_directory_fd;
+  char *name;
   gpointer key;
   gpointer value;
   valid_files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
@@ -706,17 +692,16 @@ trout_thumbnailer_scan_directory(trout_thumbnail_task *task)
     return;
   }
   cache_directory_path = trout_thumbnailer_cache_directory_path(task->thumbnailer, task->path);
-  if (g_mkdir_with_parents(cache_directory_path, 0700) != 0) {
-    g_debug("Could not create thumbnail cache directory %s: %s", cache_directory_path, g_strerror(errno));
-    g_mutex_lock(&task->thumbnailer->mutex);
-    trout_thumbnailer_update_cache_index(task->thumbnailer, task->path, valid_files);
-    g_mutex_unlock(&task->thumbnailer->mutex);
-    g_free(cache_directory_path);
-    g_hash_table_unref(valid_files);
-    return;
+  cache_directory_exists = trout_thumbnailer_directory_mtime(cache_directory_path, &cached_seconds);
+  directory_changed = !cache_directory_exists || cached_seconds != directory_seconds;
+  cache_directory_fd = -1;
+  if (cache_directory_exists) {
+    cache_directory_fd = open(cache_directory_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (cache_directory_fd < 0) {
+      g_debug("Could not open thumbnail cache directory %s: %s", cache_directory_path, g_strerror(errno));
+      cache_directory_fd = -2;
+    }
   }
-  directory_changed = !trout_thumbnailer_directory_mtime(cache_directory_path, &cached_seconds) ||
-      cached_seconds != directory_seconds;
   scan = g_new0(trout_thumbnail_directory_scan, 1);
   scan->cache_directory_path = g_strdup(cache_directory_path);
   scan->source_modified = directory_seconds;
@@ -725,15 +710,13 @@ trout_thumbnailer_scan_directory(trout_thumbnail_task *task)
   g_hash_table_replace(task->thumbnailer->directory_scans, g_strdup(task->path), scan);
   g_mutex_unlock(&task->thumbnailer->mutex);
   task->directory_pending_removed = TRUE;
-  cache_entries = trout_thumbnailer_read_cache_directory(cache_directory_path, directory_changed, &cache_read_complete);
-  expected_entries = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, 0);
-  succeeded = cache_read_complete;
+  succeeded = TRUE;
   if (task->file_infos != 0) {
     index = 0;
     while (index < task->file_infos->len) {
       file_info = g_ptr_array_index(task->file_infos, index);
-      trout_thumbnailer_scan_file(task, task->file, file_info, cache_directory_path,
-          cache_entries, expected_entries, valid_files, directory_changed, &succeeded);
+      trout_thumbnailer_scan_file(task, task->file, file_info, &cache_directory_fd,
+          cache_directory_path, valid_files, directory_changed, &succeeded);
       index += 1;
     }
   } else {
@@ -750,8 +733,8 @@ trout_thumbnailer_scan_directory(trout_thumbnail_task *task)
       }
     } else {
       while ((file_info = g_file_enumerator_next_file(enumerator, 0, &error)) != 0) {
-        trout_thumbnailer_scan_file(task, task->file, file_info, cache_directory_path,
-            cache_entries, expected_entries, valid_files, directory_changed, &succeeded);
+        trout_thumbnailer_scan_file(task, task->file, file_info, &cache_directory_fd,
+            cache_directory_path, valid_files, directory_changed, &succeeded);
         g_object_unref(file_info);
       }
       if (error != 0) {
@@ -761,17 +744,6 @@ trout_thumbnailer_scan_directory(trout_thumbnail_task *task)
       }
       g_file_enumerator_close(enumerator, 0, 0);
       g_object_unref(enumerator);
-    }
-  }
-  if (succeeded) {
-    g_hash_table_iter_init(&iterator, cache_entries);
-    while (g_hash_table_iter_next(&iterator, &key, &value)) {
-      name = key;
-      if (g_str_has_suffix(name, ".jpg") && !g_hash_table_contains(expected_entries, name)) {
-        char *stale_path = g_build_filename(cache_directory_path, name, (char *)0);
-        g_unlink(stale_path);
-        g_free(stale_path);
-      }
     }
   }
   g_mutex_lock(&task->thumbnailer->mutex);
@@ -788,10 +760,18 @@ trout_thumbnailer_scan_directory(trout_thumbnail_task *task)
     }
     g_free(name);
   }
+  if (cache_directory_fd >= 0) {
+    if (close(cache_directory_fd) != 0) {
+      g_debug("Could not close thumbnail cache directory %s: %s", cache_directory_path, g_strerror(errno));
+      succeeded = FALSE;
+    }
+  } else if (cache_directory_fd == -2) {
+    succeeded = FALSE;
+  } else if (!cache_directory_exists) {
+    succeeded = FALSE;
+  }
   trout_thumbnailer_finish_directory_scan(task->thumbnailer, task->path, FALSE, succeeded);
   g_hash_table_unref(valid_files);
-  g_hash_table_unref(expected_entries);
-  g_hash_table_unref(cache_entries);
   g_free(cache_directory_path);
 }
 
@@ -890,7 +870,7 @@ trout_thumbnailer_generate_file(trout_thumbnail_task *task, char *path, GFileInf
     g_object_unref(pixbuf);
     return trout_status_error;
   }
-  status = trout_thumbnailer_save_pixbuf(task->thumbnailer, scaled, cache_path, task->path, file_info);
+  status = trout_thumbnailer_save_pixbuf(scaled, cache_path, task->path, file_info);
   g_object_unref(scaled);
   g_object_unref(pixbuf);
   return status;
@@ -1021,32 +1001,10 @@ trout_thumbnailer_generate_video(char *path, GdkPixbuf **pixbuf_out)
 }
 
 status_t
-trout_thumbnailer_new_temp_path(trout_thumbnailer *thumbnailer, char **path_out)
-{
-  int fd;
-  *path_out = g_build_filename(thumbnailer->cache_directory, "trout-XXXXXX", (char *)0);
-  fd = g_mkstemp(*path_out);
-  if (fd < 0) {
-    g_warning("Could not create temporary thumbnail: %s", g_strerror(errno));
-    g_free(*path_out);
-    *path_out = 0;
-    return trout_status_error;
-  }
-  if (close(fd) != 0) {
-    g_unlink(*path_out);
-    g_free(*path_out);
-    *path_out = 0;
-    return trout_status_error;
-  }
-  return trout_status_success;
-}
-
-status_t
-trout_thumbnailer_save_pixbuf(trout_thumbnailer *thumbnailer, GdkPixbuf *pixbuf, char *cache_path, char *path, GFileInfo *file_info)
+trout_thumbnailer_save_pixbuf(GdkPixbuf *pixbuf, char *cache_path, char *path, GFileInfo *file_info)
 {
   GdkPixbuf *opaque_pixbuf;
   GdkPixbuf *save_pixbuf;
-  char *temp_path;
   char *quality;
   char *keys[2];
   char *values[2];
@@ -1057,7 +1015,6 @@ trout_thumbnailer_save_pixbuf(trout_thumbnailer *thumbnailer, GdkPixbuf *pixbuf,
   int height;
   gboolean saved;
   status_t status;
-  temp_path = 0;
   opaque_pixbuf = 0;
   save_pixbuf = pixbuf;
   error = 0;
@@ -1082,17 +1039,14 @@ trout_thumbnailer_save_pixbuf(trout_thumbnailer *thumbnailer, GdkPixbuf *pixbuf,
       save_pixbuf = opaque_pixbuf;
     }
   }
-  if (status == trout_status_success) status = trout_thumbnailer_new_temp_path(thumbnailer, &temp_path);
   if (status == trout_status_success) {
-    saved = gdk_pixbuf_savev(save_pixbuf, temp_path, "jpeg", keys, values, &error);
+    saved = gdk_pixbuf_savev(save_pixbuf, cache_path, "jpeg", keys, values, &error);
     if (!saved) {
       if (error != 0) {
         g_debug("Could not save thumbnail for %s: %s", path, error->message);
         g_error_free(error);
       }
-      status = trout_status_error;
-    } else if (g_rename(temp_path, cache_path) != 0) {
-      g_debug("Could not install thumbnail for %s: %s", path, g_strerror(errno));
+      g_unlink(cache_path);
       status = trout_status_error;
     }
   }
@@ -1105,10 +1059,6 @@ trout_thumbnailer_save_pixbuf(trout_thumbnailer *thumbnailer, GdkPixbuf *pixbuf,
       g_unlink(cache_path);
       status = trout_status_error;
     }
-  }
-  if (temp_path != 0) {
-    g_unlink(temp_path);
-    g_free(temp_path);
   }
   if (opaque_pixbuf != 0) g_object_unref(opaque_pixbuf);
   g_free(quality);
@@ -1161,6 +1111,15 @@ trout_thumbnailer_file_kind(trout_thumbnailer *thumbnailer, char *name)
 }
 
 gboolean
+trout_thumbnailer_file_info_is_thumbnailable(trout_thumbnailer *thumbnailer, GFileInfo *file_info)
+{
+  GFileType file_type;
+  file_type = g_file_info_get_file_type(file_info);
+  return (file_type == G_FILE_TYPE_REGULAR || file_type == G_FILE_TYPE_SYMBOLIC_LINK) &&
+      trout_thumbnailer_file_kind(thumbnailer, (char *)g_file_info_get_name(file_info)) != 0;
+}
+
+gboolean
 trout_thumbnailer_has_pictures(trout_thumbnailer *thumbnailer, char *path)
 {
   gboolean has_pictures;
@@ -1185,8 +1144,8 @@ trout_thumbnailer_publish_texture(trout_thumbnailer *thumbnailer, char *path, Gd
   }
   g_queue_push_tail(&thumbnailer->updates, update);
   if (thumbnailer->update_source_id == 0) {
-    thumbnailer->update_source_id = g_timeout_add_full(G_PRIORITY_DEFAULT_IDLE,
-        trout_thumbnail_update_delay_milliseconds, trout_thumbnailer_deliver_updates, thumbnailer, 0);
+    thumbnailer->update_source_id = g_idle_add_full(G_PRIORITY_DEFAULT,
+        trout_thumbnailer_deliver_updates, thumbnailer, 0);
   }
   g_mutex_unlock(&thumbnailer->mutex);
 }
@@ -1199,8 +1158,6 @@ trout_thumbnailer_deliver_updates(gpointer user_data)
   GPtrArray *pictures;
   GPtrArray *picture_snapshot;
   GtkPicture *picture;
-  GtkWidget *overlay;
-  GtkWidget *image;
   guint count;
   guint index;
   gboolean keep_source;
@@ -1228,9 +1185,6 @@ trout_thumbnailer_deliver_updates(gpointer user_data)
       while (index < picture_snapshot->len) {
         picture = g_ptr_array_index(picture_snapshot, index);
         gtk_picture_set_paintable(picture, GDK_PAINTABLE(update->texture));
-        overlay = gtk_widget_get_parent(GTK_WIDGET(picture));
-        image = gtk_overlay_get_child(GTK_OVERLAY(overlay));
-        gtk_widget_set_visible(image, FALSE);
         index += 1;
       }
       g_ptr_array_unref(picture_snapshot);
@@ -1239,9 +1193,12 @@ trout_thumbnailer_deliver_updates(gpointer user_data)
   }
   g_mutex_lock(&thumbnailer->mutex);
   keep_source = !g_queue_is_empty(&thumbnailer->updates);
-  if (!keep_source) thumbnailer->update_source_id = 0;
+  if (keep_source) {
+    thumbnailer->update_source_id = g_timeout_add_full(G_PRIORITY_DEFAULT_IDLE,
+        trout_thumbnail_update_delay_milliseconds, trout_thumbnailer_deliver_updates, thumbnailer, 0);
+  } else thumbnailer->update_source_id = 0;
   g_mutex_unlock(&thumbnailer->mutex);
-  return keep_source ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+  return G_SOURCE_REMOVE;
 }
 
 void

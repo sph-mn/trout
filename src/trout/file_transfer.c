@@ -375,43 +375,18 @@ trout_transfer_native_move(GFile *source, GFile *destination, gboolean replace, 
   return g_file_move(source, destination, trout_transfer_flags | G_FILE_COPY_NO_FALLBACK_FOR_MOVE | (replace ? G_FILE_COPY_OVERWRITE : 0), context->cancellable, trout_transfer_file_progress, context, error);
 }
 
-/* Do not unlink a destination before a successful copy. Publish a completed
- * sibling using a native move; if the backend cannot do that, fail safely. */
 static gboolean
 trout_transfer_copy_leaf(trout_transfer_node *node, GFileInfo *destination_info, trout_transfer_context *context, GError **error)
 {
-  GFile *parent;
-  GFile *temporary;
-  char *uuid;
-  char *name;
-  gboolean succeeded;
-  parent = g_file_get_parent(node->destination);
-  if (parent == 0) {
-    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "Cannot stage a copy at a filesystem root");
-    return FALSE;
-  }
-  uuid = g_uuid_string_random();
-  name = g_strdup_printf(".trout-transfer-%s", uuid);
-  temporary = g_file_get_child(parent, name);
-  g_free(uuid);
-  g_free(name);
-  g_object_unref(parent);
-  succeeded = g_file_copy(node->source, temporary, trout_transfer_flags, context->cancellable, trout_transfer_file_progress, context, error);
-  if (!succeeded) {
-    if (!g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_EXISTS)) g_file_delete(temporary, 0, 0);
-  } else {
-    node->destination_info = trout_transfer_query(temporary, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, context->cancellable, FALSE, error);
-    succeeded = node->destination_info != 0 && trout_transfer_wait(context, error) &&
-        trout_transfer_revalidate(node->source, node->info, context->cancellable, error) &&
-        trout_transfer_revalidate_parent(node, context, error) &&
-        trout_transfer_revalidate(node->destination, destination_info, context->cancellable, error) &&
-        trout_transfer_check_destination(node->destination, destination_info, context, error) &&
-        trout_transfer_native_move(temporary, node->destination, destination_info != 0, context, error);
-    if (!succeeded) g_file_delete(temporary, 0, 0);
-    else succeeded = trout_transfer_revalidate(node->destination, node->destination_info, context->cancellable, error);
-  }
-  g_object_unref(temporary);
-  return succeeded;
+  if (!g_file_copy(node->source, node->destination,
+      trout_transfer_flags | (destination_info != 0 ? G_FILE_COPY_OVERWRITE : 0),
+      context->cancellable, trout_transfer_file_progress, context, error)) return FALSE;
+  node->destination_info = trout_transfer_query(node->destination, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, context->cancellable, FALSE, error);
+  return node->destination_info != 0 && trout_transfer_wait(context, error) &&
+      trout_transfer_revalidate(node->source, node->info, context->cancellable, error) &&
+      trout_transfer_revalidate_parent(node, context, error) &&
+      trout_transfer_check_destination(node->destination, node->destination_info, context, error) &&
+      trout_transfer_revalidate(node->destination, node->destination_info, context->cancellable, error);
 }
 
 static gboolean
@@ -921,24 +896,6 @@ trout_transfer_access_add_path(trout_file_transfer_access *access, GPtrArray *pa
   }
 }
 
-static void
-trout_transfer_access_add_staging_directory(trout_file_transfer_access *access, GFile *destination)
-{
-  GFile *parent;
-  GFileInfo *info;
-  char *path;
-  parent = g_file_get_parent(destination);
-  if (parent == 0) {
-    access->paths_complete = FALSE;
-    return;
-  }
-  info = trout_transfer_filesystem_query(parent);
-  path = trout_transfer_access_path(access, parent, info, TRUE);
-  if (path != 0) g_ptr_array_add(access->staging_directories, path);
-  g_clear_object(&info);
-  g_object_unref(parent);
-}
-
 static char *
 trout_transfer_parent_filesystem_key(GFile *file)
 {
@@ -1059,7 +1016,6 @@ trout_file_transfer_access_new(GPtrArray *operations, trout_file_operation opera
   access->read_paths = g_ptr_array_new_with_free_func(trout_transfer_path_claim_destroy);
   access->write_paths = g_ptr_array_new_with_free_func(trout_transfer_path_claim_destroy);
   access->rename_paths = g_ptr_array_new_with_free_func(trout_transfer_path_claim_destroy);
-  access->staging_directories = g_ptr_array_new_with_free_func(g_free);
   access->operation = operation;
   access->paths_complete = TRUE;
   for (index = 0; index < operations->len; index += 1) {
@@ -1097,7 +1053,6 @@ trout_file_transfer_access_new(GPtrArray *operations, trout_file_operation opera
         source_type == G_FILE_TYPE_DIRECTORY, TRUE);
     trout_transfer_access_add_path(access, access->write_paths, pair->destination, destination_info,
         source_type == G_FILE_TYPE_DIRECTORY || destination_type == G_FILE_TYPE_DIRECTORY, FALSE);
-    if (source_type != G_FILE_TYPE_DIRECTORY) trout_transfer_access_add_staging_directory(access, pair->destination);
     trout_transfer_access_add_tree(access, pair->source, access->read_filesystems, source_info);
     if (trout_file_transfer_should_merge(source_type, destination_type))
       trout_transfer_access_add_tree(access, pair->destination, access->write_filesystems, destination_info);
@@ -1123,7 +1078,6 @@ trout_file_transfer_access_destroy(trout_file_transfer_access *access)
   g_ptr_array_unref(access->read_paths);
   g_ptr_array_unref(access->write_paths);
   g_ptr_array_unref(access->rename_paths);
-  g_ptr_array_unref(access->staging_directories);
   g_free(access);
 }
 
@@ -1177,30 +1131,8 @@ trout_transfer_path_lists_conflict(GPtrArray *first, GPtrArray *second)
 static gboolean
 trout_transfer_rename_conflicts_with_access(trout_file_transfer_access *rename_access, trout_file_transfer_access *other_access)
 {
-  trout_transfer_path_claim *rename_claim;
-  char *parent;
-  char *basename;
-  guint index;
-  if (trout_transfer_path_lists_conflict(rename_access->rename_paths, other_access->read_paths) ||
-      trout_transfer_path_lists_conflict(rename_access->rename_paths, other_access->write_paths)) return TRUE;
-  for (index = 0; index < rename_access->rename_paths->len; index += 1) {
-    rename_claim = g_ptr_array_index(rename_access->rename_paths, index);
-    parent = g_path_get_dirname(rename_claim->path);
-    basename = g_path_get_basename(rename_claim->path);
-    if (g_str_has_prefix(basename, ".trout-transfer-")) {
-      guint staging_index;
-      for (staging_index = 0; staging_index < other_access->staging_directories->len; staging_index += 1) {
-        if (g_str_equal(parent, g_ptr_array_index(other_access->staging_directories, staging_index))) {
-          g_free(parent);
-          g_free(basename);
-          return TRUE;
-        }
-      }
-    }
-    g_free(parent);
-    g_free(basename);
-  }
-  return FALSE;
+  return trout_transfer_path_lists_conflict(rename_access->rename_paths, other_access->read_paths) ||
+      trout_transfer_path_lists_conflict(rename_access->rename_paths, other_access->write_paths);
 }
 
 static gboolean

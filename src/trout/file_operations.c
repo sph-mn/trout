@@ -97,20 +97,27 @@ trout_tab_on_drag_prepare(GtkDragSource *source, double x, double y, gpointer us
   GtkBitset *selection;
   GtkBitsetIter iter;
   guint position;
+  guint dragged_position;
   GFileInfo *file_info;
   GFile *file;
+  GtkWidget *row;
+  GtkListItem *list_item;
   GSList *files;
   gboolean has_selection;
   GdkFileList *file_list;
   GValue value = {0};
   GdkContentProvider *provider;
   tab = user_data;
+  row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source));
+  list_item = g_object_get_data(G_OBJECT(row), "trout_list_item");
+  dragged_position = gtk_list_item_get_position(list_item);
   selection = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(tab->selection));
-  has_selection = gtk_bitset_iter_init_first(&iter, selection, &position);
-  if (!has_selection) {
+  if (!gtk_selection_model_is_selected(GTK_SELECTION_MODEL(tab->selection), dragged_position)) {
     gtk_bitset_unref(selection);
-    return 0;
+    selection = gtk_bitset_new_empty();
+    gtk_bitset_add(selection, dragged_position);
   }
+  has_selection = gtk_bitset_iter_init_first(&iter, selection, &position);
   files = 0;
   while (has_selection) {
     file_info = g_list_model_get_item(G_LIST_MODEL(tab->sorted_list), position);
@@ -128,7 +135,6 @@ trout_tab_on_drag_prepare(GtkDragSource *source, double x, double y, gpointer us
   g_value_unset(&value);
   g_boxed_free(GDK_TYPE_FILE_LIST, file_list);
   gtk_bitset_unref(selection);
-  (void)source;
   (void)x;
   (void)y;
   return provider;

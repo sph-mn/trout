@@ -5,9 +5,11 @@
 #include <gio/gio.h>
 #include <inttypes.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <glib/gstdio.h>
 #include <spawn.h>
 #include <string.h>
+#include <unistd.h>
 #include "file_transfer.h"
 #include "thumbnailer.h"
 
@@ -39,7 +41,7 @@
 #define trout_sort_order_count 6
 #define trout_application_id "org.trout.file-manager"
 #define trout_compact_css \
-  "gridview.trout_compact { padding: 3px; border-spacing: 6px 0; }" \
+  "gridview.trout_compact { padding: 0; border-spacing: 1px 1px; }" \
   "gridview.trout_compact > child, gridview.trout_compact > child box { min-height: 0; margin: 0; padding: 0; border-width: 0; border-spacing: 0; }" \
   "gridview.trout_compact label { min-height: 0; margin: 0; padding: 0; }"
 #define trout_directory_attributes "standard::name,standard::display-name,standard::type,standard::icon,standard::fast-content-type,standard::is-hidden,standard::size,time::modified"
@@ -369,7 +371,6 @@ void trout_tab_restore_rubberband(trout_tab *tab);
 void trout_tab_schedule_rubberband_restore(trout_tab *tab);
 gboolean trout_tab_restore_rubberband_idle(gpointer user_data);
 GdkContentProvider *trout_tab_on_drag_prepare(GtkDragSource *source, double x, double y, gpointer user_data);
-gboolean trout_tab_on_drop_accept(GtkDropTarget *drop_target, GdkDrop *drop, gpointer user_data);
 gboolean trout_tab_on_drop(GtkDropTarget *drop_target, GValue *value, double x, double y, gpointer user_data);
 GdkDragAction trout_tab_on_drop_motion(GtkDropTarget *drop_target, double x, double y, gpointer user_data);
 GFile *trout_tab_drop_destination(trout_tab *tab, double x, double y);
@@ -523,6 +524,10 @@ trout_preferences_save(trout_preferences *preferences)
   char *directory;
   char *data;
   gsize length;
+  gsize offset;
+  ssize_t written;
+  int file_descriptor;
+  int error_number;
   if (!preferences->dirty) return trout_status_success;
   key_file = g_key_file_new();
   g_key_file_set_integer(key_file, "trout", "zoom-level", preferences->zoom_level);
@@ -543,10 +548,18 @@ trout_preferences_save(trout_preferences *preferences)
     g_key_file_unref(key_file);
     return trout_status_error;
   }
-  error = 0;
-  if (!g_file_set_contents(preferences->path, data, length, &error)) {
-    g_warning("Could not save Trout preferences: %s", error->message);
-    g_error_free(error);
+  file_descriptor = open(preferences->path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  error_number = file_descriptor < 0 ? errno : 0;
+  offset = 0;
+  while (error_number == 0 && offset < length) {
+    written = write(file_descriptor, data + offset, length - offset);
+    if (written < 0 && errno == EINTR) continue;
+    if (written <= 0) error_number = written == 0 ? EIO : errno;
+    else offset += (gsize)written;
+  }
+  if (file_descriptor >= 0 && close(file_descriptor) != 0 && error_number == 0) error_number = errno;
+  if (error_number != 0) {
+    g_warning("Could not save Trout preferences: %s", g_strerror(error_number));
     g_free(directory);
     g_free(data);
     g_key_file_unref(key_file);
@@ -909,7 +922,7 @@ trout_action_child_exited(GPid process_id, gint wait_status, gpointer user_data)
   if (root != 0) {
     tab = g_object_get_data(G_OBJECT(root), "trout_tab");
     if (tab != 0 && gtk_widget_get_root(root) != 0 && tab->directory_generation == process->directory_generation) {
-      trout_tab_refresh_directory_now(tab);
+      trout_tab_reload_directory(tab);
     }
     g_object_unref(root);
   }
@@ -1060,8 +1073,7 @@ trout_tab_build_grid(trout_tab *tab)
   gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(context_click), GTK_PHASE_CAPTURE);
   g_signal_connect(context_click, "pressed", G_CALLBACK(trout_tab_on_background_context_pressed), tab);
   gtk_widget_add_controller(grid, GTK_EVENT_CONTROLLER(context_click));
-  drop_target = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_MOVE);
-  g_signal_connect(drop_target, "accept", G_CALLBACK(trout_tab_on_drop_accept), tab);
+  drop_target = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY | GDK_ACTION_MOVE);
   g_signal_connect(drop_target, "drop", G_CALLBACK(trout_tab_on_drop), tab);
   g_signal_connect(drop_target, "motion", G_CALLBACK(trout_tab_on_drop_motion), tab);
   gtk_widget_add_controller(grid, GTK_EVENT_CONTROLLER(drop_target));
@@ -1069,14 +1081,6 @@ trout_tab_build_grid(trout_tab *tab)
   g_signal_connect(scroll, "scroll", G_CALLBACK(trout_tab_on_scroll), tab);
   gtk_widget_add_controller(grid, scroll);
   return grid;
-}
-
-gboolean
-trout_tab_on_drop_accept(GtkDropTarget *drop_target, GdkDrop *drop, gpointer user_data)
-{
-  (void)drop_target;
-  (void)user_data;
-  return gdk_drop_get_drag(drop) != 0;
 }
 
 gboolean
@@ -1089,12 +1093,13 @@ trout_tab_on_drop(GtkDropTarget *drop_target, GValue *value, double x, double y,
   GSList *files;
   tab = user_data;
   drop = gtk_drop_target_get_current_drop(drop_target);
-  if (drop == 0 || gdk_drop_get_drag(drop) == 0) return FALSE;
+  if (drop == 0) return FALSE;
   destination = trout_tab_drop_destination(tab, x, y);
   if (destination == 0) return FALSE;
   file_list = g_value_get_boxed(value);
   files = gdk_file_list_get_files(file_list);
-  trout_tab_enqueue_files(tab, destination, files, trout_file_operation_move);
+  trout_tab_enqueue_files(tab, destination, files,
+      gdk_drop_get_drag(drop) != 0 ? trout_file_operation_move : trout_file_operation_copy);
   g_slist_free(files);
   return TRUE;
 }
@@ -1104,9 +1109,14 @@ trout_tab_on_drop_motion(GtkDropTarget *drop_target, double x, double y, gpointe
 {
   trout_tab *tab;
   GdkDrop *drop;
+  GdkDragAction actions;
   tab = user_data;
   drop = gtk_drop_target_get_current_drop(drop_target);
-  if (drop != 0 && gdk_drop_get_drag(drop) != 0 && trout_tab_drop_destination(tab, x, y) != 0) return GDK_ACTION_MOVE;
+  if (drop != 0 && trout_tab_drop_destination(tab, x, y) != 0) {
+    if (gdk_drop_get_drag(drop) != 0) return GDK_ACTION_MOVE;
+    actions = gdk_drop_get_actions(drop);
+    if ((actions & GDK_ACTION_COPY) != 0) return GDK_ACTION_COPY;
+  }
   return GDK_ACTION_NONE;
 }
 
@@ -1335,6 +1345,9 @@ trout_tab_on_scroll(GtkEventControllerScroll *controller, double delta_x, double
   trout_preferences *preferences;
   GdkModifierType state;
   GtkAdjustment *adjustment;
+  GHashTableIter row_iter;
+  gpointer row_data;
+  GtkListItem *list_item;
   double scroll_delta;
   double scroll_position;
   tab = user_data;
@@ -1349,14 +1362,15 @@ trout_tab_on_scroll(GtkEventControllerScroll *controller, double delta_x, double
       tab->zoom_level -= trout_zoom_level_step;
     }
     tab->icon_size = trout_zoom_icon_size(tab->zoom_level);
+    g_hash_table_iter_init(&row_iter, tab->directory_bound_rows);
+    while (g_hash_table_iter_next(&row_iter, &row_data, 0)) {
+      list_item = g_object_get_data(G_OBJECT(row_data), "trout_list_item");
+      trout_tab_update_entry_size(tab, list_item);
+    }
     preferences = g_object_get_data(G_OBJECT(tab->window->application), "trout_preferences");
     preferences->zoom_level = tab->zoom_level;
     preferences->dirty = TRUE;
     trout_preferences_schedule_save(preferences);
-    scroll_position = gtk_adjustment_get_value(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(tab->scrolled_window)));
-    tab->grid = trout_tab_build_grid(tab);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(tab->scrolled_window), tab->grid);
-    gtk_adjustment_set_value(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(tab->scrolled_window)), scroll_position);
     return TRUE;
   }
   scroll_delta = delta_x != 0.0 ? delta_x : delta_y;
@@ -1447,7 +1461,7 @@ trout_tab_create(trout_window *window, GFile *directory)
   tab->filter = gtk_custom_filter_new(trout_filter_hidden, 0, 0);
   tab->filtered_list = gtk_filter_list_model_new(G_LIST_MODEL(g_object_ref(tab->display_list)), GTK_FILTER(g_object_ref(tab->filter)));
   tab->sorted_list = gtk_sort_list_model_new(G_LIST_MODEL(g_object_ref(tab->filtered_list)), trout_create_file_sorter(tab->sort_order));
-  gtk_sort_list_model_set_incremental(tab->sorted_list, TRUE);
+  gtk_sort_list_model_set_incremental(tab->sorted_list, FALSE);
   g_signal_connect(tab->sorted_list, "notify::pending", G_CALLBACK(trout_tab_on_sort_pending_changed), tab);
   tab->selection = gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(tab->sorted_list)));
   root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);

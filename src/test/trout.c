@@ -187,7 +187,6 @@ trout_test_transfer_access_create(const char *read_filesystem, const char *write
   access->read_paths = g_ptr_array_new();
   access->write_paths = g_ptr_array_new();
   access->rename_paths = g_ptr_array_new();
-  access->staging_directories = g_ptr_array_new();
   access->paths_complete = TRUE;
   access->operation = trout_file_operation_copy;
   access->exclusive = exclusive;
@@ -350,8 +349,6 @@ trout_test_transfer_access_path_conflicts(void)
   char *source_directory_path;
   char *source_child_path;
   char *target_child_path;
-  char *staging_target_path;
-  char *staging_source_path;
   char *alias_path;
   char *alias_target_path;
   GFile *source;
@@ -363,8 +360,6 @@ trout_test_transfer_access_path_conflicts(void)
   GFile *source_directory;
   GFile *source_child;
   GFile *target_child;
-  GFile *staging_target;
-  GFile *staging_source;
   GFile *alias_target;
   GFile *root_file;
   trout_file_transfer_access *copy_access;
@@ -386,8 +381,6 @@ trout_test_transfer_access_path_conflicts(void)
   source_directory_path = 0;
   source_child_path = 0;
   target_child_path = 0;
-  staging_target_path = 0;
-  staging_source_path = 0;
   alias_path = 0;
   alias_target_path = 0;
   source = 0;
@@ -399,8 +392,6 @@ trout_test_transfer_access_path_conflicts(void)
   source_directory = 0;
   source_child = 0;
   target_child = 0;
-  staging_target = 0;
-  staging_source = 0;
   alias_target = 0;
   root_file = 0;
   copy_access = 0;
@@ -420,8 +411,6 @@ trout_test_transfer_access_path_conflicts(void)
   source_directory_path = g_build_filename(directory, "source-directory", (char *)0);
   source_child_path = g_build_filename(source_directory_path, "child", (char *)0);
   target_child_path = g_build_filename(b_path, "target-child", (char *)0);
-  staging_target_path = g_build_filename(a_path, "staging-target", (char *)0);
-  staging_source_path = g_build_filename(a_path, ".trout-transfer-probe", (char *)0);
   alias_path = g_build_filename(directory, "alias", (char *)0);
   alias_target_path = g_build_filename(alias_path, "alias-target", (char *)0);
   test_helper_assert("test directories created", g_mkdir_with_parents(b_path, 0700) == 0 &&
@@ -430,8 +419,7 @@ trout_test_transfer_access_path_conflicts(void)
   test_helper_assert("test files created", g_file_set_contents(source_path, "source", -1, &error) &&
       g_file_set_contents(target_path, "target", -1, &error) &&
       g_file_set_contents(source_child_path, "child", -1, &error) &&
-      g_file_set_contents(target_child_path, "target-child", -1, &error) &&
-      g_file_set_contents(staging_source_path, "staging", -1, &error));
+      g_file_set_contents(target_child_path, "target-child", -1, &error));
   test_helper_assert("directory alias created", symlink(a_path, alias_path) == 0);
   source = g_file_new_for_path(source_path);
   a_file = g_file_new_for_path(a_path);
@@ -442,8 +430,6 @@ trout_test_transfer_access_path_conflicts(void)
   source_directory = g_file_new_for_path(source_directory_path);
   source_child = g_file_new_for_path(source_child_path);
   target_child = g_file_new_for_path(target_child_path);
-  staging_target = g_file_new_for_path(staging_target_path);
-  staging_source = g_file_new_for_path(staging_source_path);
   alias_target = g_file_new_for_path(alias_target_path);
   pair = trout_file_transfer_pair_new(source, target_file);
   copy_access = trout_test_transfer_access_from_pair(pair, trout_file_operation_copy);
@@ -518,18 +504,6 @@ trout_test_transfer_access_path_conflicts(void)
   g_clear_pointer(&rename_access, trout_file_transfer_access_destroy);
   g_clear_pointer(&directory_copy_access, trout_file_transfer_access_destroy);
   g_clear_pointer(&copy_access, trout_file_transfer_access_destroy);
-  pair = trout_file_transfer_pair_new(source, staging_target);
-  copy_access = trout_test_transfer_access_from_pair(pair, trout_file_operation_copy);
-  pair = 0;
-  copy_access->paths_complete = TRUE;
-  pair = trout_file_transfer_pair_new_rename(staging_source, "renamed-probe", &error);
-  test_helper_assert("staging-name rename profile created", pair != 0);
-  rename_access = trout_test_transfer_access_from_pair(pair, trout_file_operation_rename);
-  pair = 0;
-  rename_access->paths_complete = TRUE;
-  test_helper_assert("rename of a reserved staging name conflicts", trout_file_transfer_access_conflicts(copy_access, rename_access));
-  g_clear_pointer(&rename_access, trout_file_transfer_access_destroy);
-  g_clear_pointer(&copy_access, trout_file_transfer_access_destroy);
   pair = trout_file_transfer_pair_new(source, alias_target);
   copy_access = trout_test_transfer_access_from_pair(pair, trout_file_operation_copy);
   pair = 0;
@@ -556,8 +530,6 @@ exit:
   g_clear_object(&source_directory);
   g_clear_object(&source_child);
   g_clear_object(&target_child);
-  g_clear_object(&staging_target);
-  g_clear_object(&staging_source);
   g_clear_object(&alias_target);
   g_clear_pointer(&copy_access, trout_file_transfer_access_destroy);
   g_clear_pointer(&directory_copy_access, trout_file_transfer_access_destroy);
@@ -573,8 +545,6 @@ exit:
   g_free(source_directory_path);
   g_free(source_child_path);
   g_free(target_child_path);
-  g_free(staging_target_path);
-  g_free(staging_source_path);
   g_free(alias_path);
   g_free(alias_target_path);
   return status;

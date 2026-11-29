@@ -34,7 +34,6 @@ struct trout_file_transfer_access {
   GPtrArray *read_paths;
   GPtrArray *write_paths;
   GPtrArray *rename_paths;
-  GPtrArray *staging_directories;
   trout_file_operation operation;
   gboolean paths_complete;
   gboolean exclusive;
