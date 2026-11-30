@@ -1,21 +1,3 @@
-/* Delete through the same bounded worker queue as copy/move. The former
- * recursive asynchronous job callbacks are no longer used. */
-void
-trout_tab_start_delete_operation(GtkWidget *parent_widget, GFile *source, trout_delete_job *parent)
-{
-  GtkRoot *root;
-  trout_window *window;
-  GPtrArray *operations;
-  g_return_if_fail(parent == 0);
-  root = gtk_widget_get_root(parent_widget);
-  if (root == 0) return;
-  window = g_object_get_data(G_OBJECT(root), "trout_window");
-  if (window == 0) return;
-  operations = g_ptr_array_new_with_free_func(trout_file_transfer_pair_destroy);
-  g_ptr_array_add(operations, trout_file_transfer_pair_new(source, source));
-  trout_transfer_request_enqueue(window, operations, trout_file_operation_delete);
-}
-
 void
 trout_tab_copy_selection(trout_tab *tab, gboolean cut)
 {
@@ -41,7 +23,7 @@ trout_tab_copy_selection(trout_tab *tab, gboolean cut)
   copied_files = g_string_new(cut ? "cut\n" : "copy\n");
   uri_list = g_string_new(0);
   while (has_selection) {
-    file_info = g_list_model_get_item(G_LIST_MODEL(tab->sorted_list), position);
+    file_info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
     file = G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"));
     uri = g_file_get_uri(file);
     g_string_append(copied_files, uri);
@@ -101,7 +83,6 @@ trout_tab_on_drag_prepare(GtkDragSource *source, double x, double y, gpointer us
   GFileInfo *file_info;
   GFile *file;
   GtkWidget *row;
-  GtkListItem *list_item;
   GSList *files;
   gboolean has_selection;
   GdkFileList *file_list;
@@ -109,8 +90,9 @@ trout_tab_on_drag_prepare(GtkDragSource *source, double x, double y, gpointer us
   GdkContentProvider *provider;
   tab = user_data;
   row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source));
-  list_item = g_object_get_data(G_OBJECT(row), "trout_list_item");
-  dragged_position = gtk_list_item_get_position(list_item);
+  dragged_position = trout_tab_row_position(tab, row);
+  if (dragged_position == GTK_INVALID_LIST_POSITION ||
+      !((trout_packed_row *)g_object_get_data(G_OBJECT(row), "trout_packed_row"))->press_valid) return 0;
   selection = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(tab->selection));
   if (!gtk_selection_model_is_selected(GTK_SELECTION_MODEL(tab->selection), dragged_position)) {
     gtk_bitset_unref(selection);
@@ -120,7 +102,7 @@ trout_tab_on_drag_prepare(GtkDragSource *source, double x, double y, gpointer us
   has_selection = gtk_bitset_iter_init_first(&iter, selection, &position);
   files = 0;
   while (has_selection) {
-    file_info = g_list_model_get_item(G_LIST_MODEL(tab->sorted_list), position);
+    file_info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
     file = G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"));
     files = g_slist_prepend(files, g_object_ref(file));
     g_object_unref(file_info);
@@ -311,7 +293,7 @@ trout_tab_delete_selection(trout_tab *tab)
   selection = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(tab->selection));
   has_selection = gtk_bitset_iter_init_first(&iter, selection, &position);
   while (has_selection) {
-    file_info = g_list_model_get_item(G_LIST_MODEL(tab->sorted_list), position);
+    file_info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
     file = G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"));
     g_ptr_array_add(operations, trout_file_transfer_pair_new(file, file));
     g_object_unref(file_info);
@@ -388,7 +370,7 @@ trout_tab_rename_accept(GtkWidget *widget, gpointer user_data)
   rename_data = user_data;
   dialog = GTK_WIDGET(gtk_widget_get_root(widget));
   name = g_strdup(gtk_editable_get_text(GTK_EDITABLE(rename_data->entry)));
-  if (name[0] != '\0' && strchr(name, '/') == 0 && strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
+  if (trout_tab_create_name_is_valid(name)) {
     owner = gtk_widget_get_root(rename_data->owner_widget);
     if (owner != 0) {
       window = g_object_get_data(G_OBJECT(owner), "trout_window");
@@ -750,7 +732,7 @@ trout_tab_properties_selection_files(trout_tab *tab, guint *selection_count)
     g_ptr_array_add(files, g_object_ref(file));
   } else if (gtk_bitset_iter_init_first(&iterator, selection, &position)) {
     do {
-      info = g_list_model_get_item(G_LIST_MODEL(tab->sorted_list), position);
+      info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
       file = G_FILE(g_file_info_get_attribute_object(info, "standard::file"));
       g_ptr_array_add(files, g_object_ref(file));
       g_object_unref(info);
@@ -979,7 +961,6 @@ trout_tab_on_entry_context_pressed(GtkGestureClick *gesture, gint press_count, d
 {
   trout_tab *tab;
   GtkWidget *row;
-  GtkListItem *list_item;
   guint position;
   GFileInfo *file_info;
   GFile *file;
@@ -989,14 +970,12 @@ trout_tab_on_entry_context_pressed(GtkGestureClick *gesture, gint press_count, d
   GdkRectangle point;
   tab = user_data;
   row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
-  list_item = g_object_get_data(G_OBJECT(row), "trout_list_item");
-  position = gtk_list_item_get_position(list_item);
+  position = trout_tab_row_position(tab, row);
   if (position == GTK_INVALID_LIST_POSITION) return;
   if (!gtk_selection_model_is_selected(GTK_SELECTION_MODEL(tab->selection), position)) {
-    gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(tab->selection));
-    gtk_selection_model_select_item(GTK_SELECTION_MODEL(tab->selection), position, FALSE);
+    trout_packed_view_select(trout_packed_view_for_tab(tab), position, FALSE, FALSE);
   }
-  file_info = g_list_model_get_item(G_LIST_MODEL(tab->sorted_list), position);
+  file_info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
   file = G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"));
   file_type = g_file_info_get_file_type(file_info);
   if (tab->context_file != 0) g_object_unref(tab->context_file);
@@ -1039,15 +1018,14 @@ trout_tab_open_file(GObject *source, GAsyncResult *result, gpointer user_data)
 }
 
 void
-trout_tab_on_activate(GtkGridView *grid, guint position, gpointer user_data)
+trout_tab_activate_position(trout_tab *tab, guint position)
 {
-  trout_tab *tab;
   GFileInfo *file_info;
   GFile *file;
   GFileType file_type;
   char *uri;
-  tab = user_data;
-  file_info = g_list_model_get_item(G_LIST_MODEL(tab->sorted_list), position);
+  file_info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
+  if (file_info == 0) return;
   file_type = g_file_info_get_file_type(file_info);
   file = G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"));
   if (file_type == G_FILE_TYPE_DIRECTORY) {
@@ -1058,6 +1036,5 @@ trout_tab_on_activate(GtkGridView *grid, guint position, gpointer user_data)
     g_free(uri);
   }
   g_object_unref(file_info);
-  (void)grid;
 }
 

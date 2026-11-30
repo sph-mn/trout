@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 
 #define trout_transfer_attributes "standard::name,standard::type,standard::size,id::filesystem,id::file,unix::device,unix::inode,unix::mode,unix::is-mountpoint,time::modified,time::access"
+#define trout_transfer_access_attributes "standard::name,standard::type,id::filesystem,unix::device,unix::is-mountpoint"
 #define trout_transfer_unit ((goffset)1000000)
 #define trout_transfer_flags (G_FILE_COPY_NOFOLLOW_SYMLINKS | G_FILE_COPY_ALL_METADATA)
 
@@ -134,21 +135,29 @@ trout_transfer_same_info(GFileInfo *first, GFileInfo *second, gboolean *same, GE
     *same = first == second;
     return TRUE;
   }
-  a = trout_transfer_identity(first, error);
-  if (a == 0) return FALSE;
-  b = trout_transfer_identity(second, error);
-  if (b != 0) {
-    *same = strcmp(a, b) == 0 && g_file_info_get_file_type(first) == g_file_info_get_file_type(second);
-    /* Directory timestamps change as children are added/removed. For leaf
-     * entries also detect ordinary in-place changes during a long copy. */
-    if (*same && g_file_info_get_file_type(first) != G_FILE_TYPE_DIRECTORY) {
-      *same = g_file_info_get_size(first) == g_file_info_get_size(second) &&
-          g_file_info_get_attribute_uint64(first, G_FILE_ATTRIBUTE_TIME_MODIFIED) == g_file_info_get_attribute_uint64(second, G_FILE_ATTRIBUTE_TIME_MODIFIED);
-    }
+  if (g_file_info_has_attribute(first, G_FILE_ATTRIBUTE_UNIX_DEVICE) &&
+      g_file_info_has_attribute(first, G_FILE_ATTRIBUTE_UNIX_INODE) &&
+      g_file_info_has_attribute(second, G_FILE_ATTRIBUTE_UNIX_DEVICE) &&
+      g_file_info_has_attribute(second, G_FILE_ATTRIBUTE_UNIX_INODE)) {
+    *same = g_file_info_get_attribute_uint32(first, G_FILE_ATTRIBUTE_UNIX_DEVICE) ==
+        g_file_info_get_attribute_uint32(second, G_FILE_ATTRIBUTE_UNIX_DEVICE) &&
+        g_file_info_get_attribute_uint64(first, G_FILE_ATTRIBUTE_UNIX_INODE) ==
+        g_file_info_get_attribute_uint64(second, G_FILE_ATTRIBUTE_UNIX_INODE);
+  } else {
+    a = trout_transfer_identity(first, error);
+    if (a == 0) return FALSE;
+    b = trout_transfer_identity(second, error);
+    if (b == 0) { g_free(a); return FALSE; }
+    *same = strcmp(a, b) == 0;
+    g_free(a);
+    g_free(b);
   }
-  g_free(a);
-  if (b == 0) return FALSE;
-  g_free(b);
+  *same = *same && g_file_info_get_file_type(first) == g_file_info_get_file_type(second);
+  if (*same && g_file_info_get_file_type(first) != G_FILE_TYPE_DIRECTORY) {
+    *same = g_file_info_get_size(first) == g_file_info_get_size(second) &&
+        g_file_info_get_attribute_uint64(first, G_FILE_ATTRIBUTE_TIME_MODIFIED) ==
+        g_file_info_get_attribute_uint64(second, G_FILE_ATTRIBUTE_TIME_MODIFIED);
+  }
   return TRUE;
 }
 
@@ -285,7 +294,6 @@ trout_transfer_scan(GPtrArray *nodes, GHashTable *ids, trout_transfer_context *c
   guint index;
   GFileEnumerator *enumerator;
   GFileInfo *info;
-  GFileInfo *child_info;
   GFile *child;
   GFile *destination;
   trout_transfer_node *node;
@@ -303,27 +311,23 @@ trout_transfer_scan(GPtrArray *nodes, GHashTable *ids, trout_transfer_context *c
       return FALSE;
     }
     if (!trout_transfer_revalidate(node->source, node->info, context->cancellable, error)) return FALSE;
-    enumerator = g_file_enumerate_children(node->source, "standard::name", G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, context->cancellable, error);
+    enumerator = g_file_enumerate_children(node->source, trout_transfer_attributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, context->cancellable, error);
     if (enumerator == 0) return FALSE;
     while (trout_transfer_wait(context, error) && (info = g_file_enumerator_next_file(enumerator, context->cancellable, error)) != 0) {
       name = g_file_info_get_name(info);
       child = g_file_get_child(node->source, name);
       destination = g_file_get_child(node->destination, name);
-      g_object_unref(info);
-      child_info = trout_transfer_query(child, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, context->cancellable, FALSE, error);
-      if (child_info != 0) {
-        id = trout_transfer_identity(child_info, error);
-        if (id != 0) {
-          if (g_file_info_get_file_type(child_info) == G_FILE_TYPE_DIRECTORY && g_hash_table_contains(ids, id)) {
-            g_free(id);
-            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WOULD_RECURSE, "Repeated directory identity in the source tree");
-          } else {
-            g_hash_table_add(ids, id);
-            g_ptr_array_add(nodes, trout_transfer_node_new(child, destination, child_info, node));
-          }
+      id = trout_transfer_identity(info, error);
+      if (id != 0) {
+        if (g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY && g_hash_table_contains(ids, id)) {
+          g_free(id);
+          g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WOULD_RECURSE, "Repeated directory identity in the source tree");
+        } else {
+          g_hash_table_add(ids, id);
+          g_ptr_array_add(nodes, trout_transfer_node_new(child, destination, info, node));
         }
-        g_object_unref(child_info);
       }
+      g_object_unref(info);
       g_object_unref(child);
       g_object_unref(destination);
       if (*error != 0) break;
@@ -571,36 +575,35 @@ static gboolean
 trout_transfer_validate_roots(GPtrArray *roots, trout_transfer_context *context, GError **error)
 {
   guint index;
-  guint other;
   trout_transfer_node *node;
-  trout_transfer_node *source;
   GFileInfo *info;
-  GHashTable *destination_ids;
+  GHashTable *destination_ids = trout_transfer_ids_new();
   char *id;
-  gboolean succeeded;
-  for (index = 0; index < roots->len; index += 1) {
+  gboolean succeeded = TRUE;
+  for (index = 0; succeeded && index < roots->len; index += 1) {
     node = g_ptr_array_index(roots, index);
-    if (!trout_transfer_check_ancestors(node->source, context->protected_ids, context->cancellable, error)) return FALSE;
+    if (!trout_transfer_check_ancestors(node->source, context->protected_ids, context->cancellable, error)) {
+      succeeded = FALSE;
+      break;
+    }
     info = trout_transfer_query(node->destination, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, context->cancellable, TRUE, error);
-    if (*error != 0) return FALSE;
+    if (*error != 0) { succeeded = FALSE; break; }
     succeeded = trout_transfer_check_destination(node->destination, info, context, error);
     if (succeeded && info != 0 && g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY) {
-      destination_ids = trout_transfer_ids_new();
       id = trout_transfer_identity(info, error);
       if (id == 0) succeeded = FALSE;
-      else {
-        g_hash_table_add(destination_ids, id);
-        for (other = 0; succeeded && other < roots->len; other += 1) {
-          source = g_ptr_array_index(roots, other);
-          succeeded = trout_transfer_check_ancestors(source->source, destination_ids, context->cancellable, error);
-        }
-      }
-      g_hash_table_unref(destination_ids);
+      else g_hash_table_add(destination_ids, id);
     }
     g_clear_object(&info);
-    if (!succeeded) return FALSE;
   }
-  return TRUE;
+  if (g_hash_table_size(destination_ids) != 0) {
+    for (index = 0; succeeded && index < roots->len; index += 1) {
+      node = g_ptr_array_index(roots, index);
+      succeeded = trout_transfer_check_ancestors(node->source, destination_ids, context->cancellable, error);
+    }
+  }
+  g_hash_table_unref(destination_ids);
+  return succeeded;
 }
 
 static gboolean
@@ -792,7 +795,7 @@ static GFileInfo *
 trout_transfer_filesystem_query(GFile *file)
 {
   GError *error = 0;
-  GFileInfo *info = g_file_query_info(file, trout_transfer_attributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, 0, &error);
+  GFileInfo *info = g_file_query_info(file, trout_transfer_access_attributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, 0, &error);
   g_clear_error(&error);
   return info;
 }
@@ -806,39 +809,64 @@ trout_transfer_path_claim_destroy(gpointer user_data)
   g_free(claim);
 }
 
-static gboolean
-trout_transfer_path_parents_are_plain(trout_file_transfer_access *access, GFile *file)
+typedef struct {
+  char *canonical;
+  char *filesystem;
+  gboolean plain;
+  gboolean exclusive;
+} trout_transfer_parent_info;
+
+static void
+trout_transfer_parent_info_destroy(gpointer data)
 {
+  trout_transfer_parent_info *info = data;
+  g_free(info->canonical);
+  g_free(info->filesystem);
+  g_free(info);
+}
+
+/* Cache only within one preparation pass. Execution-time checks are unchanged. */
+static trout_transfer_parent_info *
+trout_transfer_parent_lookup(GHashTable *parents, GFile *parent)
+{
+  trout_transfer_parent_info *result;
   GFile *ancestor;
-  GFile *parent;
+  GFile *next;
   GFileInfo *info;
-  gboolean is_plain;
-  ancestor = g_file_get_parent(file);
+  char *path;
+  result = g_hash_table_lookup(parents, parent);
+  if (result != 0) return result;
+  result = g_new0(trout_transfer_parent_info, 1);
+  result->plain = TRUE;
+  path = g_file_get_path(parent);
+  if (path != 0) result->canonical = realpath(path, 0);
+  g_free(path);
+  ancestor = g_object_ref(parent);
   while (ancestor != 0) {
-    info = g_file_query_info(ancestor, "standard::type,unix::is-mountpoint", G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, 0, 0);
-    parent = g_file_get_parent(ancestor);
-    is_plain = info != 0 && g_file_info_get_file_type(info) != G_FILE_TYPE_SYMBOLIC_LINK &&
-        g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_IS_MOUNTPOINT);
-    if (!is_plain) access->exclusive = TRUE;
-    else if (g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_UNIX_IS_MOUNTPOINT) && parent != 0) is_plain = FALSE;
+    info = trout_transfer_filesystem_query(ancestor);
+    next = g_file_get_parent(ancestor);
+    if (result->filesystem == 0 && info != 0) result->filesystem = trout_transfer_filesystem_key(info);
+    if (result->plain) {
+      result->plain = info != 0 && g_file_info_get_file_type(info) != G_FILE_TYPE_SYMBOLIC_LINK &&
+          g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_IS_MOUNTPOINT);
+      if (!result->plain) result->exclusive = TRUE;
+      else if (g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_UNIX_IS_MOUNTPOINT) && next != 0) result->plain = FALSE;
+    }
     g_clear_object(&info);
     g_object_unref(ancestor);
-    if (!is_plain) {
-      g_clear_object(&parent);
-      return FALSE;
-    }
-    ancestor = parent;
+    if (!result->plain && result->filesystem != 0) { g_clear_object(&next); break; }
+    ancestor = next;
   }
-  return TRUE;
+  g_hash_table_insert(parents, g_object_ref(parent), result);
+  return result;
 }
 
 static char *
-trout_transfer_access_path(trout_file_transfer_access *access, GFile *file, GFileInfo *info, gboolean require_existing)
+trout_transfer_access_path(trout_file_transfer_access *access, GHashTable *parents, GFile *file, GFileInfo *info, gboolean require_existing)
 {
   GFile *parent;
+  trout_transfer_parent_info *parent_info;
   char *path;
-  char *parent_path;
-  char *canonical_parent;
   char *basename;
   char *result;
   path = g_file_get_path(file);
@@ -854,40 +882,36 @@ trout_transfer_access_path(trout_file_transfer_access *access, GFile *file, GFil
     access->paths_complete = FALSE;
     access->exclusive = TRUE;
   } else if (info != 0 && g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_UNIX_IS_MOUNTPOINT)) access->paths_complete = FALSE;
-  if (!trout_transfer_path_parents_are_plain(access, file)) access->paths_complete = FALSE;
   parent = g_file_get_parent(file);
   if (parent == 0) {
     access->paths_complete = FALSE;
     access->exclusive = TRUE;
     result = g_canonicalize_filename(path, 0);
-    g_free(path);
-    return result;
-  }
-  parent_path = g_file_get_path(parent);
-  canonical_parent = parent_path != 0 ? realpath(parent_path, 0) : 0;
-  if (canonical_parent == 0) {
-    access->paths_complete = FALSE;
-    access->exclusive = TRUE;
-    result = g_canonicalize_filename(path, 0);
   } else {
-    basename = g_path_get_basename(path);
-    result = g_build_filename(canonical_parent, basename, (char *)0);
-    g_free(basename);
-    free(canonical_parent);
+    parent_info = trout_transfer_parent_lookup(parents, parent);
+    if (!parent_info->plain) access->paths_complete = FALSE;
+    if (parent_info->exclusive) access->exclusive = TRUE;
+    if (parent_info->canonical == 0) {
+      access->paths_complete = FALSE;
+      access->exclusive = TRUE;
+      result = g_canonicalize_filename(path, 0);
+    } else {
+      basename = g_path_get_basename(path);
+      result = g_build_filename(parent_info->canonical, basename, (char *)0);
+      g_free(basename);
+    }
+    g_object_unref(parent);
   }
-  g_free(parent_path);
-  g_object_unref(parent);
   g_free(path);
   return result;
 }
 
 static void
-trout_transfer_access_add_path(trout_file_transfer_access *access, GPtrArray *paths, GFile *file,
+trout_transfer_access_add_path(trout_file_transfer_access *access, GHashTable *parents, GPtrArray *paths, GFile *file,
     GFileInfo *info, gboolean recursive, gboolean require_existing)
 {
   trout_transfer_path_claim *claim;
-  char *path;
-  path = trout_transfer_access_path(access, file, info, require_existing);
+  char *path = trout_transfer_access_path(access, parents, file, info, require_existing);
   if (path != 0) {
     claim = g_new(trout_transfer_path_claim, 1);
     claim->path = path;
@@ -897,25 +921,13 @@ trout_transfer_access_add_path(trout_file_transfer_access *access, GPtrArray *pa
 }
 
 static char *
-trout_transfer_parent_filesystem_key(GFile *file)
+trout_transfer_parent_filesystem_key(GHashTable *parents, GFile *file)
 {
-  GFile *candidate;
-  GFile *parent;
-  GFileInfo *info;
+  GFile *parent = g_file_get_parent(file);
   char *key;
-  candidate = g_file_get_parent(file);
-  if (candidate == 0) candidate = g_object_ref(file);
-  key = 0;
-  while (candidate != 0 && key == 0) {
-    info = trout_transfer_filesystem_query(candidate);
-    if (info != 0) {
-      key = trout_transfer_filesystem_key(info);
-      g_object_unref(info);
-    }
-    parent = key == 0 ? g_file_get_parent(candidate) : 0;
-    g_object_unref(candidate);
-    candidate = parent;
-  }
+  if (parent == 0) parent = g_object_ref(file);
+  key = g_strdup(trout_transfer_parent_lookup(parents, parent)->filesystem);
+  g_object_unref(parent);
   return key;
 }
 
@@ -924,6 +936,25 @@ trout_transfer_access_add(GHashTable *filesystems, char *key, trout_file_transfe
 {
   if (key != 0) g_hash_table_add(filesystems, key);
   else access->exclusive = TRUE;
+}
+
+static void
+trout_transfer_access_add_info(GHashTable *filesystems, GFileInfo *info, trout_file_transfer_access *access,
+    guint32 *last_device, gboolean *have_device)
+{
+  char native_key[32];
+  char *key;
+  if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_UNIX_DEVICE)) {
+    guint32 device = g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_UNIX_DEVICE);
+    if (*have_device && *last_device == device) return;
+    *have_device = TRUE;
+    *last_device = device;
+    g_snprintf(native_key, sizeof(native_key), "unix:%" G_GUINT32_FORMAT, device);
+    if (!g_hash_table_contains(filesystems, native_key)) g_hash_table_add(filesystems, g_strdup(native_key));
+  } else {
+    key = trout_transfer_filesystem_key(info);
+    trout_transfer_access_add(filesystems, key, access);
+  }
 }
 
 static void
@@ -936,8 +967,9 @@ trout_transfer_access_add_tree(trout_file_transfer_access *access, GFile *file, 
   trout_transfer_access_node *child_node;
   GFile *child;
   GError *error;
-  char *key;
   const char *name;
+  guint32 last_device = 0;
+  gboolean have_device = FALSE;
   g_queue_init(&pending);
   info = root_info != 0 ? g_object_ref(root_info) : trout_transfer_filesystem_query(file);
   if (info == 0) {
@@ -950,15 +982,14 @@ trout_transfer_access_add_tree(trout_file_transfer_access *access, GFile *file, 
   node->info = info;
   g_queue_push_tail(&pending, node);
   while ((node = g_queue_pop_head(&pending)) != 0) {
-    key = trout_transfer_filesystem_key(node->info);
-    trout_transfer_access_add(filesystems, key, access);
+    trout_transfer_access_add_info(filesystems, node->info, access, &last_device, &have_device);
     if (g_file_info_get_file_type(node->info) == G_FILE_TYPE_DIRECTORY) {
       if (!g_file_info_has_attribute(node->info, G_FILE_ATTRIBUTE_UNIX_IS_MOUNTPOINT)) {
         access->paths_complete = FALSE;
         access->exclusive = TRUE;
       } else if (g_file_info_get_attribute_boolean(node->info, G_FILE_ATTRIBUTE_UNIX_IS_MOUNTPOINT)) access->paths_complete = FALSE;
       error = 0;
-      enumerator = g_file_enumerate_children(node->file, trout_transfer_attributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, 0, &error);
+      enumerator = g_file_enumerate_children(node->file, trout_transfer_access_attributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, 0, &error);
       if (enumerator == 0) {
         access->exclusive = TRUE;
         access->paths_complete = FALSE;
@@ -973,8 +1004,7 @@ trout_transfer_access_add_tree(trout_file_transfer_access *access, GFile *file, 
             child_node->info = info;
             g_queue_push_tail(&pending, child_node);
           } else {
-            key = trout_transfer_filesystem_key(info);
-            trout_transfer_access_add(filesystems, key, access);
+            trout_transfer_access_add_info(filesystems, info, access, &last_device, &have_device);
             g_object_unref(info);
           }
         }
@@ -1010,6 +1040,7 @@ trout_file_transfer_access_new(GPtrArray *operations, trout_file_operation opera
   GHashTableIter iterator;
   gpointer key;
   guint index;
+  GHashTable *parents = g_hash_table_new_full(g_file_hash, (GEqualFunc)g_file_equal, g_object_unref, trout_transfer_parent_info_destroy);
   access = g_new0(trout_file_transfer_access, 1);
   access->read_filesystems = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, 0);
   access->write_filesystems = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, 0);
@@ -1022,9 +1053,9 @@ trout_file_transfer_access_new(GPtrArray *operations, trout_file_operation opera
     pair = g_ptr_array_index(operations, index);
     if (operation == trout_file_operation_delete) {
       source_info = trout_transfer_filesystem_query(pair->source);
-      trout_transfer_access_add_tree(access, pair->source, access->write_filesystems, 0);
+      trout_transfer_access_add_tree(access, pair->source, access->write_filesystems, source_info);
       source_type = source_info != 0 ? g_file_info_get_file_type(source_info) : G_FILE_TYPE_UNKNOWN;
-      trout_transfer_access_add_path(access, access->write_paths, pair->source, source_info,
+      trout_transfer_access_add_path(access, parents, access->write_paths, pair->source, source_info,
           source_type == G_FILE_TYPE_DIRECTORY, TRUE);
       g_clear_object(&source_info);
       continue;
@@ -1032,14 +1063,14 @@ trout_file_transfer_access_new(GPtrArray *operations, trout_file_operation opera
     if (operation == trout_file_operation_rename) {
       source_info = trout_transfer_filesystem_query(pair->source);
       destination_info = trout_transfer_filesystem_query(pair->destination);
-      destination_key = trout_transfer_parent_filesystem_key(pair->source);
+      destination_key = trout_transfer_parent_filesystem_key(parents, pair->source);
       trout_transfer_access_add(access->write_filesystems, destination_key, access);
-      destination_key = trout_transfer_parent_filesystem_key(pair->destination);
+      destination_key = trout_transfer_parent_filesystem_key(parents, pair->destination);
       trout_transfer_access_add(access->write_filesystems, destination_key, access);
       source_type = source_info != 0 ? g_file_info_get_file_type(source_info) : G_FILE_TYPE_UNKNOWN;
-      trout_transfer_access_add_path(access, access->rename_paths, pair->source, source_info,
+      trout_transfer_access_add_path(access, parents, access->rename_paths, pair->source, source_info,
           source_type == G_FILE_TYPE_DIRECTORY, TRUE);
-      trout_transfer_access_add_path(access, access->rename_paths, pair->destination, destination_info,
+      trout_transfer_access_add_path(access, parents, access->rename_paths, pair->destination, destination_info,
           source_type == G_FILE_TYPE_DIRECTORY, FALSE);
       g_clear_object(&source_info);
       g_clear_object(&destination_info);
@@ -1049,15 +1080,15 @@ trout_file_transfer_access_new(GPtrArray *operations, trout_file_operation opera
     source_type = source_info != 0 ? g_file_info_get_file_type(source_info) : G_FILE_TYPE_UNKNOWN;
     destination_info = trout_transfer_filesystem_query(pair->destination);
     destination_type = destination_info != 0 ? g_file_info_get_file_type(destination_info) : G_FILE_TYPE_UNKNOWN;
-    trout_transfer_access_add_path(access, access->read_paths, pair->source, source_info,
+    trout_transfer_access_add_path(access, parents, access->read_paths, pair->source, source_info,
         source_type == G_FILE_TYPE_DIRECTORY, TRUE);
-    trout_transfer_access_add_path(access, access->write_paths, pair->destination, destination_info,
+    trout_transfer_access_add_path(access, parents, access->write_paths, pair->destination, destination_info,
         source_type == G_FILE_TYPE_DIRECTORY || destination_type == G_FILE_TYPE_DIRECTORY, FALSE);
     trout_transfer_access_add_tree(access, pair->source, access->read_filesystems, source_info);
     if (trout_file_transfer_should_merge(source_type, destination_type))
       trout_transfer_access_add_tree(access, pair->destination, access->write_filesystems, destination_info);
     else {
-      destination_key = trout_transfer_parent_filesystem_key(pair->destination);
+      destination_key = trout_transfer_parent_filesystem_key(parents, pair->destination);
       trout_transfer_access_add(access->write_filesystems, destination_key, access);
     }
     g_clear_object(&source_info);
@@ -1067,6 +1098,7 @@ trout_file_transfer_access_new(GPtrArray *operations, trout_file_operation opera
   while (g_hash_table_iter_next(&iterator, &key, 0)) {
     if (g_hash_table_contains(access->write_filesystems, key)) g_hash_table_iter_remove(&iterator);
   }
+  g_hash_table_unref(parents);
   return access;
 }
 
@@ -1238,10 +1270,3 @@ trout_file_transfer_execute_full(GPtrArray *operations, trout_file_operation ope
   return result;
 }
 
-gboolean
-trout_file_transfer_execute(GPtrArray *operations, trout_file_operation operation, GCancellable *cancellable, const trout_file_transfer_callbacks *callbacks, GError **error)
-{
-  trout_file_transfer_result result = trout_file_transfer_execute_full(operations, operation, cancellable, callbacks, error);
-  if (result == trout_file_transfer_partial || result == trout_file_transfer_skipped) g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Transfer did not complete because entries were skipped");
-  return result == trout_file_transfer_complete;
-}

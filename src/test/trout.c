@@ -689,7 +689,7 @@ trout_test_file_transfer_run(GPtrArray *operations, trout_file_operation operati
   callbacks.wait = trout_test_file_transfer_wait;
   callbacks.collision = trout_test_file_transfer_collision;
   callbacks.progress = 0;
-  return trout_file_transfer_execute(operations, operation, cancellable, &callbacks, error);
+  return trout_file_transfer_execute_full(operations, operation, cancellable, &callbacks, error) == trout_file_transfer_complete;
 }
 
 void
@@ -1691,11 +1691,51 @@ exit:
   return status;
 }
 
+trout_test_status_t
+trout_test_packed_thumbnail_height(void)
+{
+  trout_test_status_t status = {0};
+  status.group = "";
+  test_helper_assert("landscape thumbnail uses scaled height", trout_packed_media_height(512, 288, 256) == 144);
+  test_helper_assert("portrait thumbnail uses maximum dimension", trout_packed_media_height(341, 512, 256) == 256);
+  test_helper_assert("square thumbnail uses zoom size", trout_packed_media_height(512, 512, 16) == 16);
+  test_helper_assert("very wide thumbnail remains at least one pixel", trout_packed_media_height(512, 1, 16) == 1);
+  test_helper_assert("unknown dimensions use fallback size", trout_packed_media_height(0, 0, 256) == 256);
+exit:
+  return status;
+}
+
+trout_test_status_t
+trout_test_packed_layout(void)
+{
+  trout_test_status_t status = {0};
+  trout_packed_cell cells[] = {{144, 18, 0, 0, 0}, {256, 18, 0, 0, 0},
+      {144, 18, 0, 0, 0}, {1, 18, 0, 0, 0}};
+  guint starts[5], content_height, columns;
+  status.group = "";
+  columns = trout_packed_layout_build(cells, 4, 545, starts, &content_height);
+  test_helper_assert("column break preserves model order", columns == 2 && starts[0] == 0 && starts[1] == 2 && starts[2] == 4);
+  test_helper_assert("landscape height is not padded", cells[0].height == 144 && cells[0].y == 0);
+  test_helper_assert("one pixel gap before portrait", cells[1].y == 145 && cells[1].height == 256);
+  test_helper_assert("next column starts at zero", cells[2].column == 1 && cells[2].y == 0);
+  test_helper_assert("filename may determine entry height", cells[3].height == 18 && cells[3].y == 145);
+  columns = trout_packed_layout_build(cells, 4, 546, starts, &content_height);
+  test_helper_assert("entry exactly fitting remaining space stays in column", columns == 2 && starts[1] == 3 && cells[2].y == 402);
+  columns = trout_packed_layout_build(cells, 4, 200, starts, &content_height);
+  test_helper_assert("oversize entry occupies its own column", columns == 3 && starts[1] == 1 && starts[2] == 2 && content_height == 256);
+  columns = trout_packed_layout_build(cells, 0, 200, starts, &content_height);
+  test_helper_assert("empty directory has no columns", columns == 0 && starts[0] == 0 && content_height == 200);
+exit:
+  return status;
+}
+
 int
 main(void)
 {
   trout_test_status_t status = {0};
   status.group = "";
+  test_helper_test(trout_test_packed_thumbnail_height);
+  test_helper_test(trout_test_packed_layout);
   test_helper_test(trout_test_action_config_parse);
   test_helper_test(trout_test_action_extension_matching);
   test_helper_test(trout_test_action_file_types);

@@ -58,8 +58,6 @@ void trout_file_transfer_access_destroy(trout_file_transfer_access *access);
 gboolean trout_file_transfer_access_conflicts(trout_file_transfer_access *first, trout_file_transfer_access *second);
 /* Failed and cancelled operations set error. Earlier committed entries are not rolled back. */
 trout_file_transfer_result trout_file_transfer_execute_full(GPtrArray *operations, trout_file_operation operation, GCancellable *cancellable, const trout_file_transfer_callbacks *callbacks, GError **error);
-/* Compatibility wrapper: TRUE only for a complete transfer. */
-gboolean trout_file_transfer_execute(GPtrArray *operations, trout_file_operation operation, GCancellable *cancellable, const trout_file_transfer_callbacks *callbacks, GError **error);
 gboolean trout_file_transfer_should_merge(GFileType source_type, GFileType destination_type);
 
 #endif

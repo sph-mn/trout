@@ -30,25 +30,16 @@
 #define trout_filename_max_width_chars 48
 #define trout_icon_label_spacing 2
 #define trout_icon_size_minimum 16
-#define trout_compact_max_rows 128
 #define trout_typeahead_timeout_milliseconds 5000
-#define trout_sort_name_descending 0
-#define trout_sort_name_ascending 1
-#define trout_sort_modified_descending 2
-#define trout_sort_modified_ascending 3
-#define trout_sort_size_descending 4
-#define trout_sort_size_ascending 5
-#define trout_sort_order_count 6
 #define trout_application_id "org.trout.file-manager"
 #define trout_compact_css \
-  "gridview.trout_compact { padding: 0; border-spacing: 1px 1px; }" \
-  "gridview.trout_compact > child, gridview.trout_compact > child box { min-height: 0; margin: 0; padding: 0; border-width: 0; border-spacing: 0; }" \
-  "gridview.trout_compact label { min-height: 0; margin: 0; padding: 0; }"
-#define trout_directory_attributes "standard::name,standard::display-name,standard::type,standard::icon,standard::fast-content-type,standard::is-hidden,standard::size,time::modified"
+  "troutview { padding: 0; margin: 0; border: 0; }" \
+  "troutview .trout_entry, troutview .trout_entry label { min-height: 0; min-width: 0; margin: 0; padding: 0; border-width: 0; }" \
+  "troutview .trout_entry:selected { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }" \
+  "troutview .trout_focused { box-shadow: inset 0 0 0 1px @theme_selected_bg_color; }"
 
 typedef struct trout_window trout_window;
 typedef struct trout_tab trout_tab;
-typedef struct trout_delete_job trout_delete_job;
 typedef struct trout_delete_confirmation trout_delete_confirmation;
 typedef struct trout_clipboard_read trout_clipboard_read;
 typedef struct trout_rename_dialog trout_rename_dialog;
@@ -118,9 +109,11 @@ struct trout_tab {
   GListStore *display_list;
   GtkCustomFilter *filter;
   GtkFilterListModel *filtered_list;
-  GtkSortListModel *sorted_list;
+  trout_directory_snapshot *directory_snapshot;
+  GHashTable *selection_groups;
+  GtkBitset *selection_summary_bits;
+  GHashTable *applicable_actions;
   GtkMultiSelection *selection;
-  GHashTable *directory_bound_rows;
   GHashTable *directory_selection;
   GtkWidget *tab_label;
   GtkWidget *location_stack;
@@ -147,9 +140,7 @@ struct trout_tab {
   guint properties_generation;
   GCancellable *properties_cancellable;
   guint typeahead_timeout_id;
-  guint rubberband_restore_source_id;
   gboolean drag_started;
-  gboolean rubberband_disabled;
   gboolean directory_recovery_pending;
   gboolean directory_dirty;
   gboolean directory_initialized;
@@ -161,16 +152,6 @@ struct trout_tab {
   gboolean completion_suppressed;
   gint completion_suffix_start;
   guint completion_source_id;
-};
-
-struct trout_delete_job {
-  GtkWidget *parent_widget;
-  GFile *source;
-  GFileEnumerator *enumerator;
-  trout_delete_job *parent;
-  guint pending_children;
-  gboolean delete_enumeration_done;
-  gboolean delete_failed;
 };
 
 struct trout_delete_confirmation {
@@ -300,6 +281,7 @@ struct trout_action_process {
   guint directory_generation;
 };
 
+void trout_tab_activate_position(trout_tab *tab, guint position);
 void trout_tab_update_location(trout_tab *tab);
 void trout_tab_update_status(trout_tab *tab);
 void trout_tab_update_free_space(trout_tab *tab);
@@ -324,8 +306,8 @@ void trout_window_update_custom_actions(trout_window *window);
 void trout_window_apply_custom_actions(trout_window *window);
 gboolean trout_window_update_custom_actions_timeout(gpointer user_data);
 void trout_window_destroy(gpointer user_data);
-gboolean trout_action_matches_selection(trout_action *action, trout_tab *tab);
 gboolean trout_action_matches_file(trout_action *action, GFileInfo *file_info);
+gboolean trout_action_matches_selection(trout_action *action, trout_tab *tab);
 void trout_action_activate(GtkButton *button, gpointer user_data);
 void trout_action_child_exited(GPid process_id, gint wait_status, gpointer user_data);
 GtkWidget *trout_action_make_button(trout_action *action, trout_window *window, GtkWidget *popover);
@@ -362,14 +344,7 @@ void trout_tab_on_completion_data(GFilenameCompleter *completer, gpointer user_d
 void trout_tab_on_entry_context_pressed(GtkGestureClick *gesture, gint press_count, double x, double y, gpointer user_data);
 void trout_tab_on_entry_pressed(GtkGestureClick *gesture, gint press_count, double x, double y, gpointer user_data);
 void trout_tab_on_entry_released(GtkGestureClick *gesture, gint press_count, double x, double y, gpointer user_data);
-void trout_tab_on_entry_cancelled(GtkGesture *gesture, GdkEventSequence *sequence, gpointer user_data);
-void trout_tab_on_entry_stopped(GtkGestureClick *gesture, gpointer user_data);
 void trout_tab_on_drag_begin(GtkDragSource *source, GdkDrag *drag, gpointer user_data);
-void trout_tab_on_drag_end(GtkDragSource *source, GdkDrag *drag, gboolean delete_data, gpointer user_data);
-gboolean trout_tab_on_drag_cancel(GtkDragSource *source, GdkDrag *drag, GdkDragCancelReason *reason, gpointer user_data);
-void trout_tab_restore_rubberband(trout_tab *tab);
-void trout_tab_schedule_rubberband_restore(trout_tab *tab);
-gboolean trout_tab_restore_rubberband_idle(gpointer user_data);
 GdkContentProvider *trout_tab_on_drag_prepare(GtkDragSource *source, double x, double y, gpointer user_data);
 gboolean trout_tab_on_drop(GtkDropTarget *drop_target, GValue *value, double x, double y, gpointer user_data);
 GdkDragAction trout_tab_on_drop_motion(GtkDropTarget *drop_target, double x, double y, gpointer user_data);
@@ -430,12 +405,6 @@ void trout_transfer_pause(GtkButton *button, gpointer user_data);
 void trout_transfer_queue_close(GtkButton *button, gpointer user_data);
 gboolean trout_file_operation_progress_update(gpointer user_data);
 void trout_file_operation_progress_update_destroy(gpointer user_data);
-void trout_tab_start_delete_operation(GtkWidget *parent_widget, GFile *source, trout_delete_job *parent);
-void trout_tab_delete_job_destroy(trout_delete_job *job);
-void trout_tab_delete_operation_complete(GObject *source, GAsyncResult *result, gpointer user_data);
-void trout_tab_delete_directory_enumerated(GObject *source, GAsyncResult *result, gpointer user_data);
-void trout_tab_delete_directory_next_files(GObject *source, GAsyncResult *result, gpointer user_data);
-void trout_tab_delete_job_finish(trout_delete_job *job, gboolean failed);
 void trout_tab_clipboard_read_start(GObject *source, GAsyncResult *result, gpointer user_data);
 void trout_tab_clipboard_read_chunk(GObject *source, GAsyncResult *result, gpointer user_data);
 void trout_tab_clipboard_read_destroy(trout_clipboard_read *read_data);
@@ -682,70 +651,152 @@ trout_window_get_current_tab(trout_window *window)
   return g_object_get_data(G_OBJECT(page), "trout_tab");
 }
 
-static gboolean
-trout_action_matches_entry(trout_action *action, GFile *file, GFileType file_type, const char *name)
+static const char *
+trout_action_extension(const char *name)
 {
-  const char *extension_start;
-  char **extension;
-  gboolean matches;
-  matches = g_file_is_native(file) &&
-      ((file_type == G_FILE_TYPE_DIRECTORY && (action->file_types & trout_action_type_directories) != 0) ||
-      (file_type != G_FILE_TYPE_DIRECTORY && (action->file_types & trout_action_type_files) != 0));
-  if (matches && !action->any_extension) {
-    extension_start = name != 0 ? strrchr(name, '.') : 0;
-    if (extension_start == 0 || extension_start == name || extension_start[1] == '\0') {
-      matches = FALSE;
-    } else {
-      extension = action->extensions;
-      while (*extension != 0 && g_strcmp0(*extension, extension_start + 1) != 0) extension += 1;
-      matches = *extension != 0;
-    }
-  }
-  return matches;
+  const char *extension = name != 0 ? strrchr(name, '.') : 0;
+  return extension != 0 && extension != name && extension[1] != '\0' ? extension + 1 : "";
+}
+
+static gboolean
+trout_action_matches_properties(trout_action *action, gboolean native, gboolean directory, const char *extension)
+{
+  if (!native || (action->file_types & (directory ? trout_action_type_directories : trout_action_type_files)) == 0) return FALSE;
+  return action->any_extension || (extension[0] != '\0' && g_strv_contains((const gchar *const *)action->extensions, extension));
 }
 
 gboolean
 trout_action_matches_file(trout_action *action, GFileInfo *file_info)
 {
-  return trout_action_matches_entry(action,
-      G_FILE(g_file_info_get_attribute_object(file_info, "standard::file")),
-      g_file_info_get_file_type(file_info), g_file_info_get_name(file_info));
+  return trout_action_matches_properties(action,
+      g_file_is_native(G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"))),
+      g_file_info_get_file_type(file_info) == G_FILE_TYPE_DIRECTORY,
+      trout_action_extension(g_file_info_get_name(file_info)));
 }
 
 static gboolean
 trout_action_matches_directory(trout_action *action, GFile *directory)
 {
-  char *name;
-  gboolean matches;
-  name = g_file_get_basename(directory);
-  matches = trout_action_matches_entry(action, directory, G_FILE_TYPE_DIRECTORY, name);
+  char *name = g_file_get_basename(directory);
+  gboolean matches = trout_action_matches_properties(action, g_file_is_native(directory), TRUE, trout_action_extension(name));
   g_free(name);
   return matches;
+}
+
+static void
+trout_tab_reset_selection_summary(trout_tab *tab)
+{
+  g_clear_pointer(&tab->selection_groups, g_hash_table_unref);
+  g_clear_pointer(&tab->selection_summary_bits, gtk_bitset_unref);
+  g_clear_pointer(&tab->applicable_actions, g_hash_table_unref);
+}
+
+/* Cache the exact predicate group with the prepared entry. Only distinct
+ * groups own keys in the selection aggregate; counts support deselection. */
+static const char *
+trout_action_entry_group(GFileInfo *info)
+{
+  char *group = g_object_get_data(G_OBJECT(info), "trout_action_group");
+  GFile *file;
+  if (group == 0) {
+    file = G_FILE(g_file_info_get_attribute_object(info, "standard::file"));
+    group = g_strdup_printf("%c%c%s", g_file_is_native(file) ? '1' : '0',
+        g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY ? 'd' : 'f',
+        trout_action_extension(g_file_info_get_name(info)));
+    g_object_set_data_full(G_OBJECT(info), "trout_action_group", group, g_free);
+  }
+  return group;
+}
+
+struct trout_action_selection_group {
+  GFileInfo *representative;
+  guint count;
+};
+
+static void
+trout_action_selection_group_destroy(gpointer data)
+{
+  struct trout_action_selection_group *group = data;
+  g_object_unref(group->representative);
+  g_free(group);
+}
+
+static void
+trout_tab_adjust_selection_groups(trout_tab *tab, GtkBitset *bits, gboolean adding)
+{
+  GtkBitsetIter iterator;
+  GFileInfo *info;
+  const char *group;
+  struct trout_action_selection_group *selection_group;
+  guint position;
+  if (!gtk_bitset_iter_init_first(&iterator, bits, &position)) return;
+  do {
+    info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
+    group = trout_action_entry_group(info);
+    selection_group = g_hash_table_lookup(tab->selection_groups, group);
+    if (selection_group != 0) {
+      if (adding) selection_group->count += 1;
+      else if (--selection_group->count == 0) g_hash_table_remove(tab->selection_groups, group);
+    } else if (adding) {
+      selection_group = g_new(struct trout_action_selection_group, 1);
+      selection_group->representative = g_object_ref(info);
+      selection_group->count = 1;
+      g_hash_table_insert(tab->selection_groups, g_strdup(group), selection_group);
+    }
+    g_object_unref(info);
+  } while (gtk_bitset_iter_next(&iterator, &position));
+}
+
+/* Compute selection differences at the existing debounced update (or a context
+ * menu request). Never repeatedly walk the unchanged part of a large selection. */
+static void
+trout_tab_prepare_selection_actions(trout_tab *tab)
+{
+  GtkBitset *selected;
+  GtkBitset *added;
+  GtkBitset *removed;
+  GPtrArray *actions;
+  trout_action *action;
+  GHashTableIter groups;
+  gpointer value;
+  gboolean matches;
+  guint index;
+  if (tab->applicable_actions != 0) return;
+  if (tab->selection_groups == 0) tab->selection_groups = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, trout_action_selection_group_destroy);
+  selected = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(tab->selection));
+  if (tab->selection_summary_bits != 0) {
+    added = gtk_bitset_copy(selected);
+    removed = gtk_bitset_copy(tab->selection_summary_bits);
+    gtk_bitset_subtract(added, tab->selection_summary_bits);
+    gtk_bitset_subtract(removed, selected);
+    trout_tab_adjust_selection_groups(tab, removed, FALSE);
+    trout_tab_adjust_selection_groups(tab, added, TRUE);
+    gtk_bitset_unref(removed);
+    gtk_bitset_unref(added);
+    gtk_bitset_unref(tab->selection_summary_bits);
+  } else trout_tab_adjust_selection_groups(tab, selected, TRUE);
+  tab->selection_summary_bits = gtk_bitset_copy(selected);
+  gtk_bitset_unref(selected);
+  tab->applicable_actions = g_hash_table_new(g_direct_hash, g_direct_equal);
+  if (g_hash_table_size(tab->selection_groups) == 0) return;
+  actions = g_object_get_data(G_OBJECT(tab->window->application), "trout_actions");
+  for (index = 0; index < actions->len; index += 1) {
+    action = g_ptr_array_index(actions, index);
+    matches = TRUE;
+    g_hash_table_iter_init(&groups, tab->selection_groups);
+    while (matches && g_hash_table_iter_next(&groups, 0, &value)) {
+      struct trout_action_selection_group *group = value;
+      matches = trout_action_matches_file(action, group->representative);
+    }
+    if (matches) g_hash_table_add(tab->applicable_actions, action);
+  }
 }
 
 gboolean
 trout_action_matches_selection(trout_action *action, trout_tab *tab)
 {
-  GtkBitset *selected;
-  GtkBitsetIter iterator;
-  GFileInfo *file_info;
-  guint position;
-  gboolean matches;
-  selected = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(tab->selection));
-  if (gtk_bitset_get_size(selected) == 0) {
-    gtk_bitset_unref(selected);
-    return FALSE;
-  }
-  matches = TRUE;
-  gtk_bitset_iter_init_first(&iterator, selected, &position);
-  while (matches) {
-    file_info = g_list_model_get_item(G_LIST_MODEL(tab->sorted_list), position);
-    matches = trout_action_matches_file(action, file_info);
-    g_object_unref(file_info);
-    if (matches && !gtk_bitset_iter_next(&iterator, &position)) break;
-  }
-  gtk_bitset_unref(selected);
-  return matches;
+  trout_tab_prepare_selection_actions(tab);
+  return g_hash_table_contains(tab->applicable_actions, action);
 }
 
 GtkWidget *
@@ -871,7 +922,7 @@ trout_action_activate(GtkButton *button, gpointer user_data)
     } else {
       gtk_bitset_iter_init_first(&iterator, selected, &position);
       while (!path_error) {
-        file_info = g_list_model_get_item(G_LIST_MODEL(tab->sorted_list), position);
+        file_info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
         file = G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"));
         path = g_file_get_path(file);
         if (path == 0) {
@@ -931,6 +982,8 @@ trout_action_child_exited(GPid process_id, gint wait_status, gpointer user_data)
   g_spawn_close_pid(process_id);
   (void)wait_status;
 }
+
+#include "packed_view.c"
 
 #include "directory.c"
 
@@ -1046,23 +1099,13 @@ trout_tab_show_error(GtkWidget *parent_widget, GError *error)
 GtkWidget *
 trout_tab_build_grid(trout_tab *tab)
 {
-  GtkListItemFactory *factory;
   GtkWidget *grid;
   GtkGesture *click;
   GtkGesture *context_click;
   GtkEventController *scroll;
   GtkDropTarget *drop_target;
-  factory = gtk_signal_list_item_factory_new();
-  g_signal_connect(factory, "setup", G_CALLBACK(trout_tab_factory_setup), tab);
-  g_signal_connect(factory, "bind", G_CALLBACK(trout_tab_factory_bind), tab);
-  g_signal_connect(factory, "unbind", G_CALLBACK(trout_tab_factory_unbind), tab);
-  grid = gtk_grid_view_new(GTK_SELECTION_MODEL(g_object_ref(tab->selection)), factory);
-  gtk_orientable_set_orientation(GTK_ORIENTABLE(grid), GTK_ORIENTATION_HORIZONTAL);
+  grid = trout_packed_view_new(tab);
   gtk_scrollable_set_hscroll_policy(GTK_SCROLLABLE(grid), GTK_SCROLL_NATURAL);
-  gtk_grid_view_set_enable_rubberband(GTK_GRID_VIEW(grid), TRUE);
-  gtk_grid_view_set_max_columns(GTK_GRID_VIEW(grid), trout_compact_max_rows);
-  gtk_widget_add_css_class(grid, "trout_compact");
-  g_signal_connect(grid, "activate", G_CALLBACK(trout_tab_on_activate), tab);
   click = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
   gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click), GTK_PHASE_CAPTURE);
@@ -1123,22 +1166,15 @@ trout_tab_on_drop_motion(GtkDropTarget *drop_target, double x, double y, gpointe
 GFile *
 trout_tab_drop_destination(trout_tab *tab, double x, double y)
 {
-  GtkWidget *picked;
-  GtkListItem *list_item;
-  GFileInfo *file_info;
-  picked = gtk_widget_pick(tab->grid, x, y, GTK_PICK_DEFAULT);
-  while (picked != 0 && picked != tab->grid) {
-    list_item = g_object_get_data(G_OBJECT(picked), "trout_list_item");
-    if (list_item != 0) {
-      file_info = gtk_list_item_get_item(list_item);
-      if (g_file_info_get_file_type(file_info) == G_FILE_TYPE_DIRECTORY) {
-        return G_FILE(g_file_info_get_attribute_object(file_info, "standard::file"));
-      }
-      return 0;
-    }
-    picked = gtk_widget_get_parent(picked);
-  }
-  if (picked == tab->grid) return tab->directory;
+  TroutPackedView *view = trout_packed_view_for_tab(tab);
+  guint position;
+  GFileInfo *info;
+  if (view->model_dirty || x < 0 || y < 0 || x >= view->viewport_width || y >= view->viewport_height) return 0;
+  position = trout_packed_view_position_at(view, x, y);
+  if (position == GTK_INVALID_LIST_POSITION) return tab->directory;
+  info = g_ptr_array_index(view->files, position);
+  if (g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY)
+    return G_FILE(g_file_info_get_attribute_object(info, "standard::file"));
   return 0;
 }
 
@@ -1147,11 +1183,11 @@ trout_tab_on_background_pressed(GtkGestureClick *gesture, gint press_count, doub
 {
   trout_tab *tab;
   GdkModifierType state;
-  GtkWidget *target;
   tab = user_data;
   state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
-  target = gtk_widget_pick(tab->grid, x, y, GTK_PICK_DEFAULT);
-  if (target != tab->grid) return;
+  if (trout_packed_view_for_tab(tab)->model_dirty ||
+      gtk_widget_pick(tab->grid, x, y, GTK_PICK_DEFAULT) != tab->grid ||
+      trout_packed_view_position_at(trout_packed_view_for_tab(tab), x, y) != GTK_INVALID_LIST_POSITION) return;
   gtk_widget_grab_focus(tab->grid);
   if ((state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) != 0) return;
   gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(tab->selection));
@@ -1162,13 +1198,13 @@ void
 trout_tab_on_background_context_pressed(GtkGestureClick *gesture, gint press_count, double x, double y, gpointer user_data)
 {
   trout_tab *tab;
-  GtkWidget *target;
   GtkWidget *popover;
   GtkWidget *menu_items;
   GdkRectangle point;
   tab = user_data;
-  target = gtk_widget_pick(tab->grid, x, y, GTK_PICK_DEFAULT);
-  if (target != tab->grid) return;
+  if (trout_packed_view_for_tab(tab)->model_dirty ||
+      gtk_widget_pick(tab->grid, x, y, GTK_PICK_DEFAULT) != tab->grid ||
+      trout_packed_view_position_at(trout_packed_view_for_tab(tab), x, y) != GTK_INVALID_LIST_POSITION) return;
   if (tab->context_file != 0) g_object_unref(tab->context_file);
   tab->context_file = g_object_ref(tab->directory);
   tab->context_file_is_directory = TRUE;
@@ -1200,31 +1236,28 @@ trout_tab_on_entry_pressed(GtkGestureClick *gesture, gint press_count, double x,
 {
   trout_tab *tab;
   GtkWidget *row;
-  GtkListItem *list_item;
   guint position;
   GdkModifierType state;
   gboolean selected;
   tab = user_data;
   row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
-  if (tab->rubberband_restore_source_id != 0) {
-    g_source_remove(tab->rubberband_restore_source_id);
-    tab->rubberband_restore_source_id = 0;
-  }
-  if (!tab->rubberband_disabled) {
-    gtk_grid_view_set_enable_rubberband(GTK_GRID_VIEW(tab->grid), FALSE);
-    tab->rubberband_disabled = TRUE;
-  }
-  list_item = g_object_get_data(G_OBJECT(row), "trout_list_item");
-  position = gtk_list_item_get_position(list_item);
+  position = trout_tab_row_position(tab, row);
+  if (position == GTK_INVALID_LIST_POSITION) return;
+  ((trout_packed_row *)g_object_get_data(G_OBJECT(row), "trout_packed_row"))->press_valid = TRUE;
   state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
   tab->drag_started = FALSE;
   gtk_widget_grab_focus(tab->grid);
   selected = gtk_selection_model_is_selected(GTK_SELECTION_MODEL(tab->selection), position);
   if (!selected || (state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) != 0) {
-    gtk_widget_activate_action(tab->grid, "list.select-item", "(ubb)", position,
+    trout_packed_view_select(trout_packed_view_for_tab(tab), position,
         (state & GDK_CONTROL_MASK) != 0, (state & GDK_SHIFT_MASK) != 0);
   }
-  if (press_count == 2) gtk_widget_activate_action(tab->grid, "list.activate-item", "u", position);
+  else {
+    TroutPackedView *view = trout_packed_view_for_tab(tab);
+    view->anchor_position = position;
+    trout_packed_view_set_focus_position(view, position);
+  }
+  if (press_count == 2) trout_tab_activate_position(tab, position);
   (void)x;
   (void)y;
 }
@@ -1234,44 +1267,30 @@ trout_tab_on_entry_released(GtkGestureClick *gesture, gint press_count, double x
 {
   trout_tab *tab;
   GtkWidget *row;
-  GtkListItem *list_item;
   GtkBitset *selection;
+  trout_packed_row *packed_row;
   guint position;
   GdkModifierType state;
   tab = user_data;
   row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
-  list_item = g_object_get_data(G_OBJECT(row), "trout_list_item");
-  position = gtk_list_item_get_position(list_item);
+  position = trout_tab_row_position(tab, row);
+  packed_row = g_object_get_data(G_OBJECT(row), "trout_packed_row");
+  if (position == GTK_INVALID_LIST_POSITION || packed_row == 0 || !packed_row->press_valid) return;
+  packed_row->press_valid = FALSE;
   state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
   if (!tab->drag_started) {
     selection = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(tab->selection));
     if ((state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) == 0 && gtk_bitset_get_size(selection) > 1 &&
         gtk_selection_model_is_selected(GTK_SELECTION_MODEL(tab->selection), position)) {
-      gtk_widget_activate_action(tab->grid, "list.select-item", "(ubb)", position, FALSE, FALSE);
+      trout_packed_view_select(trout_packed_view_for_tab(tab), position, FALSE, FALSE);
     }
     gtk_bitset_unref(selection);
     gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
   }
   tab->drag_started = FALSE;
-  trout_tab_restore_rubberband(tab);
   (void)press_count;
   (void)x;
   (void)y;
-}
-
-void
-trout_tab_on_entry_cancelled(GtkGesture *gesture, GdkEventSequence *sequence, gpointer user_data)
-{
-  trout_tab_schedule_rubberband_restore(user_data);
-  (void)gesture;
-  (void)sequence;
-}
-
-void
-trout_tab_on_entry_stopped(GtkGestureClick *gesture, gpointer user_data)
-{
-  trout_tab_schedule_rubberband_restore(user_data);
-  (void)gesture;
 }
 
 void
@@ -1284,60 +1303,6 @@ trout_tab_on_drag_begin(GtkDragSource *source, GdkDrag *drag, gpointer user_data
   (void)drag;
 }
 
-void
-trout_tab_on_drag_end(GtkDragSource *source, GdkDrag *drag, gboolean delete_data, gpointer user_data)
-{
-  trout_tab *tab;
-  tab = user_data;
-  trout_tab_restore_rubberband(tab);
-  (void)source;
-  (void)drag;
-  (void)delete_data;
-}
-
-gboolean
-trout_tab_on_drag_cancel(GtkDragSource *source, GdkDrag *drag, GdkDragCancelReason *reason, gpointer user_data)
-{
-  trout_tab *tab;
-  tab = user_data;
-  trout_tab_restore_rubberband(tab);
-  (void)source;
-  (void)drag;
-  (void)reason;
-  return FALSE;
-}
-
-void
-trout_tab_restore_rubberband(trout_tab *tab)
-{
-  if (tab->rubberband_disabled) {
-    gtk_grid_view_set_enable_rubberband(GTK_GRID_VIEW(tab->grid), TRUE);
-    tab->rubberband_disabled = FALSE;
-  }
-}
-
-void
-trout_tab_schedule_rubberband_restore(trout_tab *tab)
-{
-  if (tab->rubberband_restore_source_id == 0) {
-    tab->rubberband_restore_source_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, trout_tab_restore_rubberband_idle, g_object_ref(tab->root), g_object_unref);
-  }
-}
-
-gboolean
-trout_tab_restore_rubberband_idle(gpointer user_data)
-{
-  GtkWidget *root;
-  trout_tab *tab;
-  root = user_data;
-  tab = g_object_get_data(G_OBJECT(root), "trout_tab");
-  if (tab != 0) {
-    tab->rubberband_restore_source_id = 0;
-    if (!tab->drag_started) trout_tab_restore_rubberband(tab);
-  }
-  return G_SOURCE_REMOVE;
-}
-
 gboolean
 trout_tab_on_scroll(GtkEventControllerScroll *controller, double delta_x, double delta_y, gpointer user_data)
 {
@@ -1345,9 +1310,6 @@ trout_tab_on_scroll(GtkEventControllerScroll *controller, double delta_x, double
   trout_preferences *preferences;
   GdkModifierType state;
   GtkAdjustment *adjustment;
-  GHashTableIter row_iter;
-  gpointer row_data;
-  GtkListItem *list_item;
   double scroll_delta;
   double scroll_position;
   tab = user_data;
@@ -1362,11 +1324,7 @@ trout_tab_on_scroll(GtkEventControllerScroll *controller, double delta_x, double
       tab->zoom_level -= trout_zoom_level_step;
     }
     tab->icon_size = trout_zoom_icon_size(tab->zoom_level);
-    g_hash_table_iter_init(&row_iter, tab->directory_bound_rows);
-    while (g_hash_table_iter_next(&row_iter, &row_data, 0)) {
-      list_item = g_object_get_data(G_OBJECT(row_data), "trout_list_item");
-      trout_tab_update_entry_size(tab, list_item);
-    }
+    trout_packed_view_invalidate(tab);
     preferences = g_object_get_data(G_OBJECT(tab->window->application), "trout_preferences");
     preferences->zoom_level = tab->zoom_level;
     preferences->dirty = TRUE;
@@ -1418,10 +1376,10 @@ trout_tab_destroy(gpointer user_data)
   g_object_unref(tab->directory_list);
   g_object_unref(tab->filter);
   g_object_unref(tab->selection);
-  g_object_unref(tab->sorted_list);
+  g_clear_pointer(&tab->directory_snapshot, trout_directory_snapshot_unref);
+  trout_tab_reset_selection_summary(tab);
   g_object_unref(tab->filtered_list);
   g_object_unref(tab->display_list);
-  g_hash_table_unref(tab->directory_bound_rows);
   if (tab->directory_selection != 0) g_hash_table_unref(tab->directory_selection);
   g_object_unref(tab->directory);
   g_free(tab);
@@ -1455,15 +1413,12 @@ trout_tab_create(trout_window *window, GFile *directory)
   g_signal_connect(tab->filename_completer, "got-completion-data", G_CALLBACK(trout_tab_on_completion_data), tab);
   tab->directory_list = gtk_directory_list_new(trout_directory_attributes, 0);
   gtk_directory_list_set_io_priority(tab->directory_list, G_PRIORITY_DEFAULT_IDLE);
+  gtk_directory_list_set_monitored(tab->directory_list, TRUE);
   g_signal_connect(tab->directory_list, "items-changed", G_CALLBACK(trout_tab_on_directory_items_changed), tab);
   tab->display_list = g_list_store_new(G_TYPE_FILE_INFO);
-  tab->directory_bound_rows = g_hash_table_new(g_direct_hash, g_direct_equal);
   tab->filter = gtk_custom_filter_new(trout_filter_hidden, 0, 0);
   tab->filtered_list = gtk_filter_list_model_new(G_LIST_MODEL(g_object_ref(tab->display_list)), GTK_FILTER(g_object_ref(tab->filter)));
-  tab->sorted_list = gtk_sort_list_model_new(G_LIST_MODEL(g_object_ref(tab->filtered_list)), trout_create_file_sorter(tab->sort_order));
-  gtk_sort_list_model_set_incremental(tab->sorted_list, FALSE);
-  g_signal_connect(tab->sorted_list, "notify::pending", G_CALLBACK(trout_tab_on_sort_pending_changed), tab);
-  tab->selection = gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(tab->sorted_list)));
+  tab->selection = gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(tab->filtered_list)));
   root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   tab->root = root;
   g_object_set_data_full(G_OBJECT(root), "trout_tab", tab, trout_tab_destroy);
@@ -1511,11 +1466,13 @@ trout_tab_create(trout_window *window, GFile *directory)
   gtk_widget_set_margin_bottom(status_bar, 4);
   gtk_box_append(GTK_BOX(root), status_bar);
   g_signal_connect(tab->filtered_list, "notify::n-items", G_CALLBACK(trout_tab_item_count_changed), tab);
+  g_signal_connect(tab->filtered_list, "items-changed", G_CALLBACK(trout_tab_filtered_items_changed), tab);
   g_signal_connect(tab->selection, "selection-changed", G_CALLBACK(trout_tab_selection_changed), tab);
   g_signal_connect(tab->directory_list, "notify::error", G_CALLBACK(trout_tab_update_error), tab);
   g_signal_connect(tab->directory_list, "notify::loading", G_CALLBACK(trout_tab_on_directory_loading_changed), tab);
   trout_tab_update_location(tab);
   trout_tab_update_directory_monitor(tab);
+  trout_tab_load_cached_directory(tab);
   gtk_directory_list_set_file(tab->directory_list, tab->directory);
   trout_tab_update_free_space(tab);
   trout_tab_update_status(tab);
