@@ -134,6 +134,15 @@ trout_transfer_request_collision(GFile *source, GFile *destination, GFile *sourc
     g_mutex_unlock(&request->collision.mutex);
     return trout_file_collision_cancel;
   }
+  if (request->collision.apply_to_all == trout_file_collision_skip_all) {
+    g_mutex_unlock(&request->collision.mutex);
+    return trout_file_collision_skip;
+  }
+  if (request->collision.apply_to_all == trout_file_collision_replace_all &&
+      source_type != G_FILE_TYPE_DIRECTORY && destination_type != G_FILE_TYPE_DIRECTORY) {
+    g_mutex_unlock(&request->collision.mutex);
+    return trout_file_collision_replace;
+  }
   request->collision.source = g_object_ref(source);
   request->collision.destination = g_object_ref(destination);
   request->collision.source_root = g_object_ref(source_root);
@@ -189,7 +198,9 @@ trout_transfer_request_show_collision(gpointer user_data)
   GtkWidget *paths;
   GtkWidget *buttons;
   GtkWidget *skip_button;
+  GtkWidget *skip_all_button;
   GtkWidget *replace_button;
+  GtkWidget *replace_all_button;
   GtkWidget *cancel_button;
   GFile *source;
   GFile *destination;
@@ -264,7 +275,7 @@ trout_transfer_request_show_collision(gpointer user_data)
     g_free(size_text);
   }
   destination_name = trout_transfer_display_basename(destination);
-  if (source_type == G_FILE_TYPE_DIRECTORY || destination_type == G_FILE_TYPE_DIRECTORY) message = g_strdup_printf("An item named “%s” has a different type. Trout will not replace a directory with a non-directory or vice versa. Choose Skip or Cancel.", destination_name);
+  if (source_type == G_FILE_TYPE_DIRECTORY || destination_type == G_FILE_TYPE_DIRECTORY) message = g_strdup_printf("An item named “%s” has a different type. Trout will not replace a directory with a non-directory or vice versa. Choose Skip, Skip All, or Cancel.", destination_name);
   else message = g_strdup_printf("An item named “%s” already exists in the destination.", destination_name);
   dialog = gtk_window_new();
   request->collision.dialog = dialog;
@@ -273,7 +284,7 @@ trout_transfer_request_show_collision(gpointer user_data)
   gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
   gtk_window_set_deletable(GTK_WINDOW(dialog), FALSE);
   gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(request->window->window));
-  gtk_window_set_default_size(GTK_WINDOW(dialog), 460, -1);
+  gtk_window_set_default_size(GTK_WINDOW(dialog), 560, -1);
   content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
   gtk_widget_set_margin_start(content, 12);
   gtk_widget_set_margin_end(content, 12);
@@ -292,14 +303,20 @@ trout_transfer_request_show_collision(gpointer user_data)
   buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
   gtk_widget_set_halign(buttons, GTK_ALIGN_END);
   skip_button = gtk_button_new_with_label("Skip");
+  skip_all_button = gtk_button_new_with_label("Skip All");
   cancel_button = gtk_button_new_with_label(request->operation == trout_file_operation_copy ? "Cancel Copy" : "Cancel Move");
   g_signal_connect(skip_button, "clicked", G_CALLBACK(trout_transfer_request_resolve_collision), GINT_TO_POINTER(trout_file_collision_skip));
+  g_signal_connect(skip_all_button, "clicked", G_CALLBACK(trout_transfer_request_resolve_collision), GINT_TO_POINTER(trout_file_collision_skip_all));
   g_signal_connect(cancel_button, "clicked", G_CALLBACK(trout_transfer_request_resolve_collision), GINT_TO_POINTER(trout_file_collision_cancel));
   gtk_box_append(GTK_BOX(buttons), skip_button);
+  gtk_box_append(GTK_BOX(buttons), skip_all_button);
   if (source_type != G_FILE_TYPE_DIRECTORY && destination_type != G_FILE_TYPE_DIRECTORY) {
     replace_button = gtk_button_new_with_label("Replace");
+    replace_all_button = gtk_button_new_with_label("Replace All");
     g_signal_connect(replace_button, "clicked", G_CALLBACK(trout_transfer_request_resolve_collision), GINT_TO_POINTER(trout_file_collision_replace));
+    g_signal_connect(replace_all_button, "clicked", G_CALLBACK(trout_transfer_request_resolve_collision), GINT_TO_POINTER(trout_file_collision_replace_all));
     gtk_box_append(GTK_BOX(buttons), replace_button);
+    gtk_box_append(GTK_BOX(buttons), replace_all_button);
   }
   gtk_box_append(GTK_BOX(buttons), cancel_button);
   gtk_box_append(GTK_BOX(content), buttons);
@@ -362,6 +379,13 @@ trout_transfer_request_resolve_collision(GtkButton *button, gpointer user_data)
   if (choice == trout_file_collision_cancel) trout_transfer_request_cancel(request);
   else {
     g_mutex_lock(&request->collision.mutex);
+    if (choice == trout_file_collision_skip_all) {
+      request->collision.apply_to_all = trout_file_collision_skip_all;
+      choice = trout_file_collision_skip;
+    } else if (choice == trout_file_collision_replace_all) {
+      request->collision.apply_to_all = trout_file_collision_replace_all;
+      choice = trout_file_collision_replace;
+    }
     request->collision.choice = choice;
     request->collision.choice_ready = TRUE;
     request->collision.active = FALSE;

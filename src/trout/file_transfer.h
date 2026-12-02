@@ -13,7 +13,9 @@ typedef enum {
 typedef enum {
   trout_file_collision_skip = 1,
   trout_file_collision_replace = 2,
-  trout_file_collision_cancel = 3
+  trout_file_collision_cancel = 3,
+  trout_file_collision_skip_all = 4,
+  trout_file_collision_replace_all = 5
 } trout_file_collision_choice;
 
 typedef enum {

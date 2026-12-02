@@ -228,6 +228,7 @@ trout_file_info_display_equal(GFileInfo *left, GFileInfo *right)
       g_strcmp0(g_file_info_get_display_name(left), g_file_info_get_display_name(right)) == 0 &&
       g_file_info_get_file_type(left) == g_file_info_get_file_type(right) &&
       g_file_info_get_is_hidden(left) == g_file_info_get_is_hidden(right) &&
+      g_file_info_get_is_symlink(left) == g_file_info_get_is_symlink(right) &&
       g_file_info_get_size(left) == g_file_info_get_size(right) &&
       g_file_info_get_attribute_uint64(left, G_FILE_ATTRIBUTE_TIME_MODIFIED) ==
           g_file_info_get_attribute_uint64(right, G_FILE_ATTRIBUTE_TIME_MODIFIED);

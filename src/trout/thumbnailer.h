@@ -7,7 +7,7 @@
 #define trout_status_success 0
 #define trout_status_error 1
 #define trout_thumbnail_max_size 512
-#define trout_directory_attributes "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::size,time::modified"
+#define trout_directory_attributes "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::size,time::modified"
 #define trout_sort_name_descending 0
 #define trout_sort_name_ascending 1
 #define trout_sort_modified_descending 2

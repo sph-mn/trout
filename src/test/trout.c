@@ -1692,6 +1692,263 @@ exit:
 }
 
 trout_test_status_t
+trout_test_group_files(void)
+{
+  trout_test_status_t status = {0};
+  char *directory;
+  char *first_directory;
+  char *second_directory;
+  char *first_source_path;
+  char *second_source_path;
+  char *destination_path;
+  char *first_target_path;
+  char *contents;
+  GFile *root_file;
+  GFile *directory_file;
+  GFile *first_source;
+  GFile *second_source;
+  GPtrArray *files;
+  GString *messages;
+  GError *error;
+  status.group = "";
+  directory = 0;
+  first_directory = 0;
+  second_directory = 0;
+  first_source_path = 0;
+  second_source_path = 0;
+  destination_path = 0;
+  first_target_path = 0;
+  contents = 0;
+  root_file = 0;
+  directory_file = 0;
+  first_source = 0;
+  second_source = 0;
+  files = 0;
+  messages = 0;
+  error = 0;
+  directory = g_dir_make_tmp("trout-group-test-XXXXXX", &error);
+  test_helper_assert("temporary directory created", directory != 0);
+  first_directory = g_build_filename(directory, "first", (char *)0);
+  second_directory = g_build_filename(directory, "second", (char *)0);
+  first_source_path = g_build_filename(first_directory, "item name", (char *)0);
+  second_source_path = g_build_filename(second_directory, "item name", (char *)0);
+  destination_path = g_build_filename(directory, "bundle", (char *)0);
+  first_target_path = g_build_filename(destination_path, "item name", (char *)0);
+  test_helper_assert("source and destination directories created",
+      g_mkdir_with_parents(first_directory, 0700) == 0 &&
+      g_mkdir_with_parents(second_directory, 0700) == 0 &&
+      g_mkdir(destination_path, 0700) == 0);
+  test_helper_assert("group accepts one directory entry name", trout_tab_create_name_is_valid("bundle"));
+  test_helper_assert("group rejects a path", !trout_tab_create_name_is_valid("nested/bundle"));
+  test_helper_assert("source files created",
+      g_file_set_contents(first_source_path, "first", -1, &error) &&
+      g_file_set_contents(second_source_path, "second", -1, &error));
+  first_source = g_file_new_for_path(first_source_path);
+  second_source = g_file_new_for_path(second_source_path);
+  files = g_ptr_array_new_with_free_func(g_object_unref);
+  g_ptr_array_add(files, g_object_ref(first_source));
+  g_ptr_array_add(files, g_object_ref(second_source));
+  messages = g_string_new(0);
+  directory_file = g_file_new_for_path(directory);
+  trout_group_files(files, directory_file, "bundle", messages);
+  test_helper_assert("existing group destination was reused", g_file_test(destination_path, G_FILE_TEST_IS_DIR));
+  test_helper_assert("first source moved", !g_file_test(first_source_path, G_FILE_TEST_EXISTS));
+  test_helper_assert("first destination contents match", g_file_get_contents(first_target_path, &contents, 0, &error));
+  test_helper_assert("first destination preserves contents", g_strcmp0(contents, "first") == 0);
+  g_clear_pointer(&contents, g_free);
+  test_helper_assert("duplicate source remains", g_file_test(second_source_path, G_FILE_TEST_EXISTS));
+  test_helper_assert("duplicate name is reported", messages->len > 0);
+exit:
+  g_clear_error(&error);
+  if (directory != 0) {
+    root_file = g_file_new_for_path(directory);
+    trout_test_delete_tree(root_file, &error);
+    g_clear_error(&error);
+  }
+  g_clear_object(&root_file);
+  g_clear_object(&directory_file);
+  g_clear_object(&first_source);
+  g_clear_object(&second_source);
+  if (files != 0) g_ptr_array_unref(files);
+  if (messages != 0) g_string_free(messages, TRUE);
+  g_free(directory);
+  g_free(first_directory);
+  g_free(second_directory);
+  g_free(first_source_path);
+  g_free(second_source_path);
+  g_free(destination_path);
+  g_free(first_target_path);
+  g_free(contents);
+  return status;
+}
+
+trout_test_status_t
+trout_test_group_history(void)
+{
+  trout_test_status_t status = {0};
+  GPtrArray *history;
+  status.group = "";
+  history = g_ptr_array_sized_new(5);
+  g_ptr_array_set_free_func(history, g_free);
+  trout_group_history_add(history, "one");
+  trout_group_history_add(history, "two");
+  trout_group_history_add(history, "three");
+  trout_group_history_add(history, "four");
+  trout_group_history_add(history, "five");
+  trout_group_history_add(history, "six");
+  test_helper_assert("history keeps only five recent names", history->len == 5);
+  test_helper_assert("history places newest name first", g_str_equal(g_ptr_array_index(history, 0), "six"));
+  test_helper_assert("history drops the oldest name", g_str_equal(g_ptr_array_index(history, 4), "two"));
+  trout_group_history_add(history, "four");
+  test_helper_assert("reused name moves to the front", g_str_equal(g_ptr_array_index(history, 0), "four"));
+  test_helper_assert("reused name appears once", history->len == 5 && g_str_equal(g_ptr_array_index(history, 4), "two"));
+  g_ptr_array_unref(history);
+exit:
+  return status;
+}
+
+trout_test_status_t
+trout_test_splice_directories(void)
+{
+  trout_test_status_t status = {0};
+  char *directory;
+  char *first_directory;
+  char *second_directory;
+  char *third_directory;
+  char *first_nested_directory;
+  char *first_file;
+  char *first_duplicate;
+  char *first_hidden;
+  char *archive_source;
+  char *archive_existing;
+  char *second_duplicate;
+  char *third_file;
+  char *existing_file;
+  char *nested_target;
+  char *hidden_target;
+  char *first_suffix;
+  char *second_suffix;
+  char *third_target;
+  char *archive_target;
+  char *contents;
+  GFile *root_file;
+  GPtrArray *directories;
+  GString *messages;
+  GError *error;
+  status.group = "";
+  directory = 0;
+  first_directory = 0;
+  second_directory = 0;
+  third_directory = 0;
+  first_nested_directory = 0;
+  first_file = 0;
+  first_duplicate = 0;
+  first_hidden = 0;
+  archive_source = 0;
+  archive_existing = 0;
+  second_duplicate = 0;
+  third_file = 0;
+  existing_file = 0;
+  nested_target = 0;
+  hidden_target = 0;
+  first_suffix = 0;
+  second_suffix = 0;
+  third_target = 0;
+  archive_target = 0;
+  contents = 0;
+  root_file = 0;
+  directories = 0;
+  messages = 0;
+  error = 0;
+  directory = g_dir_make_tmp("trout-splice-test-XXXXXX", &error);
+  test_helper_assert("temporary directory created", directory != 0);
+  first_directory = g_build_filename(directory, "d1", (char *)0);
+  second_directory = g_build_filename(directory, "d2", (char *)0);
+  third_directory = g_build_filename(directory, "d3", (char *)0);
+  first_nested_directory = g_build_filename(first_directory, "nested", (char *)0);
+  first_file = g_build_filename(first_directory, "f1", (char *)0);
+  first_duplicate = g_build_filename(first_directory, "item name", (char *)0);
+  first_hidden = g_build_filename(first_directory, ".hidden", (char *)0);
+  archive_source = g_build_filename(first_directory, "photo.tar.gz", (char *)0);
+  archive_existing = g_build_filename(directory, "photo.tar.gz", (char *)0);
+  second_duplicate = g_build_filename(second_directory, "item name", (char *)0);
+  third_file = g_build_filename(third_directory, "f4", (char *)0);
+  existing_file = g_build_filename(directory, "item name", (char *)0);
+  nested_target = g_build_filename(directory, "nested", (char *)0);
+  hidden_target = g_build_filename(directory, ".hidden", (char *)0);
+  first_suffix = g_build_filename(directory, "item name.1", (char *)0);
+  second_suffix = g_build_filename(directory, "item name.2", (char *)0);
+  third_target = g_build_filename(directory, "f4", (char *)0);
+  archive_target = g_build_filename(directory, "photo.tar.1.gz", (char *)0);
+  test_helper_assert("source directories created",
+      g_mkdir_with_parents(first_nested_directory, 0700) == 0 &&
+      g_mkdir(second_directory, 0700) == 0 &&
+      g_mkdir(third_directory, 0700) == 0);
+  test_helper_assert("source and collision files created",
+      g_file_set_contents(first_file, "f1", -1, &error) &&
+      g_file_set_contents(first_duplicate, "first", -1, &error) &&
+      g_file_set_contents(first_hidden, "hidden", -1, &error) &&
+      g_file_set_contents(archive_source, "archive", -1, &error) &&
+      g_file_set_contents(second_duplicate, "second", -1, &error) &&
+      g_file_set_contents(third_file, "f4", -1, &error) &&
+      g_file_set_contents(existing_file, "important", -1, &error) &&
+      g_file_set_contents(archive_existing, "existing archive", -1, &error));
+  directories = g_ptr_array_new_with_free_func(g_object_unref);
+  g_ptr_array_add(directories, g_file_new_for_path(first_directory));
+  g_ptr_array_add(directories, g_file_new_for_path(second_directory));
+  g_ptr_array_add(directories, g_file_new_for_path(third_directory));
+  messages = g_string_new(0);
+  trout_splice_directories(directories, messages);
+  test_helper_assert("all source directories were removed", !g_file_test(first_directory, G_FILE_TEST_EXISTS) && !g_file_test(second_directory, G_FILE_TEST_EXISTS) && !g_file_test(third_directory, G_FILE_TEST_EXISTS));
+  test_helper_assert("nested directory was moved", g_file_test(nested_target, G_FILE_TEST_IS_DIR));
+  test_helper_assert("hidden file was moved", g_file_test(hidden_target, G_FILE_TEST_IS_REGULAR));
+  test_helper_assert("first collision suffix was created", g_file_test(first_suffix, G_FILE_TEST_IS_REGULAR));
+  test_helper_assert("second collision suffix was created", g_file_test(second_suffix, G_FILE_TEST_IS_REGULAR));
+  test_helper_assert("first collision contents match", g_file_get_contents(first_suffix, &contents, 0, &error));
+  test_helper_assert("first collision contents preserved", g_strcmp0(contents, "first") == 0);
+  g_clear_pointer(&contents, g_free);
+  test_helper_assert("second collision contents match", g_file_get_contents(second_suffix, &contents, 0, &error));
+  test_helper_assert("second collision contents preserved", g_strcmp0(contents, "second") == 0);
+  g_clear_pointer(&contents, g_free);
+  test_helper_assert("collision suffix precedes the final extension", g_file_test(archive_target, G_FILE_TEST_IS_REGULAR));
+  test_helper_assert("all splice entries moved", messages->len == 0);
+  test_helper_assert("non-colliding file was moved", g_file_test(third_target, G_FILE_TEST_IS_REGULAR));
+  test_helper_assert("existing destination contents remain", g_file_get_contents(existing_file, &contents, 0, &error));
+  test_helper_assert("existing destination content preserved", g_strcmp0(contents, "important") == 0);
+exit:
+  g_clear_error(&error);
+  if (directory != 0) {
+    root_file = g_file_new_for_path(directory);
+    trout_test_delete_tree(root_file, &error);
+    g_clear_error(&error);
+  }
+  g_clear_object(&root_file);
+  if (directories != 0) g_ptr_array_unref(directories);
+  if (messages != 0) g_string_free(messages, TRUE);
+  g_free(directory);
+  g_free(first_directory);
+  g_free(second_directory);
+  g_free(third_directory);
+  g_free(first_nested_directory);
+  g_free(first_file);
+  g_free(first_duplicate);
+  g_free(first_hidden);
+  g_free(archive_source);
+  g_free(archive_existing);
+  g_free(second_duplicate);
+  g_free(third_file);
+  g_free(existing_file);
+  g_free(nested_target);
+  g_free(hidden_target);
+  g_free(first_suffix);
+  g_free(second_suffix);
+  g_free(third_target);
+  g_free(archive_target);
+  g_free(contents);
+  return status;
+}
+
+trout_test_status_t
 trout_test_packed_thumbnail_height(void)
 {
   trout_test_status_t status = {0};
@@ -1753,6 +2010,9 @@ main(void)
   test_helper_test(trout_test_file_transfer_delete_tree);
   test_helper_test(trout_test_file_transfer_cross_device_move);
   test_helper_test(trout_test_file_transfer_rename_collision);
+  test_helper_test(trout_test_group_history);
+  test_helper_test(trout_test_group_files);
+  test_helper_test(trout_test_splice_directories);
 exit:
   test_helper_display_summary;
   return status.id;

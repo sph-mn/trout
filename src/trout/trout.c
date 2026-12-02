@@ -172,6 +172,7 @@ struct trout_transfer_prompt {
   GMutex mutex;
   GCond condition;
   trout_file_collision_choice choice;
+  trout_file_collision_choice apply_to_all;
   gboolean active;
   gboolean choice_ready;
 };
@@ -375,6 +376,7 @@ void trout_tab_rename_context_file(trout_tab *tab);
 void trout_tab_delete_selection(trout_tab *tab);
 void trout_tab_show_error(GtkWidget *parent_widget, GError *error);
 void trout_tab_show_message(GtkWidget *parent_widget, const char *message);
+GPtrArray *trout_tab_selection_files(trout_tab *tab);
 trout_transfer_scheduler *trout_transfer_scheduler_new(void);
 void trout_transfer_scheduler_destroy(gpointer user_data);
 trout_transfer_scheduler *trout_transfer_scheduler_ref(trout_transfer_scheduler *scheduler);
@@ -1093,6 +1095,10 @@ trout_tab_show_error(GtkWidget *parent_widget, GError *error)
 }
 
 #include "file_transfer_ui.c"
+
+#include "group.c"
+
+#include "splice.c"
 
 #include "file_operations.c"
 

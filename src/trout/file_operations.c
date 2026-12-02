@@ -1,3 +1,26 @@
+GPtrArray *
+trout_tab_selection_files(trout_tab *tab)
+{
+  GtkBitset *selection;
+  GtkBitsetIter iterator;
+  GFileInfo *info;
+  GFile *file;
+  GPtrArray *files;
+  guint position;
+  files = g_ptr_array_new_with_free_func(g_object_unref);
+  selection = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(tab->selection));
+  if (gtk_bitset_iter_init_first(&iterator, selection, &position)) {
+    do {
+      info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
+      file = G_FILE(g_file_info_get_attribute_object(info, "standard::file"));
+      g_ptr_array_add(files, g_object_ref(file));
+      g_object_unref(info);
+    } while (gtk_bitset_iter_next(&iterator, &position));
+  }
+  gtk_bitset_unref(selection);
+  return files;
+}
+
 void
 trout_tab_copy_selection(trout_tab *tab, gboolean cut)
 {
@@ -887,11 +910,23 @@ trout_tab_append_context_menu(trout_tab *tab, GtkWidget *popover, GtkWidget *men
   GPtrArray *actions;
   trout_action *action;
   guint action_index;
+  GtkBitsetIter iterator;
+  guint position;
+  GFileInfo *info;
   gboolean has_selection;
+  gboolean directories_selected;
   gboolean has_custom_actions;
   gboolean action_matches;
   selection = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(tab->selection));
   has_selection = gtk_bitset_get_size(selection) > 0;
+  directories_selected = has_selection;
+  if (gtk_bitset_iter_init_first(&iterator, selection, &position)) {
+    do {
+      info = g_list_model_get_item(G_LIST_MODEL(tab->filtered_list), position);
+      if (g_file_info_get_file_type(info) != G_FILE_TYPE_DIRECTORY || g_file_info_get_is_symlink(info)) directories_selected = FALSE;
+      g_object_unref(info);
+    } while (directories_selected && gtk_bitset_iter_next(&iterator, &position));
+  }
   gtk_bitset_unref(selection);
   button = trout_tab_make_context_button("Copy", "copy", tab, popover);
   gtk_widget_set_sensitive(button, has_selection);
@@ -907,6 +942,10 @@ trout_tab_append_context_menu(trout_tab *tab, GtkWidget *popover, GtkWidget *men
     gtk_box_append(GTK_BOX(menu_items), button);
   }
   gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Properties", "properties", tab, popover));
+  if (has_context_entry && has_selection) {
+    gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Group", "group", tab, popover));
+    if (directories_selected) gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Splice", "splice", tab, popover));
+  }
   actions = g_object_get_data(G_OBJECT(tab->window->application), "trout_actions");
   action_index = 0;
   has_custom_actions = FALSE;
@@ -944,6 +983,8 @@ trout_tab_context_action(GtkButton *button, gpointer user_data)
   else if (g_strcmp0(action_name, "rename") == 0) trout_tab_rename_context_file(tab);
   else if (g_strcmp0(action_name, "delete") == 0) trout_tab_delete_selection(tab);
   else if (g_strcmp0(action_name, "properties") == 0) trout_tab_show_properties(tab);
+  else if (g_strcmp0(action_name, "group") == 0) trout_tab_group_selection(tab);
+  else if (g_strcmp0(action_name, "splice") == 0) trout_tab_splice_selection(tab);
   gtk_popover_popdown(GTK_POPOVER(popover));
 }
 
