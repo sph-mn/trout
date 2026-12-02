@@ -6,6 +6,7 @@ Trout is a GTK4 file manager.
 
 Features
 * Usable with large directories (10k+ files)
+* Fast with Thumbnails
 * Immediate thumbnail pre-generation for the current directory and subdirectories
 * Custom action buttons and right-click actions
 * Automatic directory merging

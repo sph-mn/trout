@@ -19,7 +19,7 @@
 #define trout_thumbnail_kind_raw 2
 #define trout_thumbnail_kind_video 3
 #define trout_thumbnail_task_scan 4
-#define trout_thumbnail_jpeg_quality "12"
+#define trout_thumbnail_jpeg_quality "13"
 #define trout_thumbnail_texture_budget G_GUINT64_CONSTANT(1900000000)
 #define trout_directory_metadata_budget G_GUINT64_CONSTANT(100000000)
 #define trout_thumbnail_preload_limit (trout_thumbnail_texture_budget / (4 * trout_thumbnail_max_size * trout_thumbnail_max_size))
