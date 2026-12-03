@@ -907,6 +907,7 @@ trout_tab_append_context_menu(trout_tab *tab, GtkWidget *popover, GtkWidget *men
 {
   GtkBitset *selection;
   GtkWidget *button;
+  GFile *parent_directory;
   GPtrArray *actions;
   trout_action *action;
   guint action_index;
@@ -943,8 +944,19 @@ trout_tab_append_context_menu(trout_tab *tab, GtkWidget *popover, GtkWidget *men
   }
   gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Properties", "properties", tab, popover));
   if (has_context_entry && has_selection) {
+    button = trout_tab_make_context_button("Move Up", "move_up", tab, popover);
+    parent_directory = g_file_get_parent(tab->directory);
+    gtk_widget_set_sensitive(button, parent_directory != 0);
+    g_clear_object(&parent_directory);
+    gtk_box_append(GTK_BOX(menu_items), button);
     gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Group", "group", tab, popover));
     if (directories_selected) gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Splice", "splice", tab, popover));
+  } else if (!has_context_entry) {
+    button = trout_tab_make_context_button("Splice", "splice_current_directory", tab, popover);
+    parent_directory = g_file_get_parent(tab->context_file);
+    gtk_widget_set_sensitive(button, parent_directory != 0);
+    g_clear_object(&parent_directory);
+    gtk_box_append(GTK_BOX(menu_items), button);
   }
   actions = g_object_get_data(G_OBJECT(tab->window->application), "trout_actions");
   action_index = 0;
@@ -985,6 +997,8 @@ trout_tab_context_action(GtkButton *button, gpointer user_data)
   else if (g_strcmp0(action_name, "properties") == 0) trout_tab_show_properties(tab);
   else if (g_strcmp0(action_name, "group") == 0) trout_tab_group_selection(tab);
   else if (g_strcmp0(action_name, "splice") == 0) trout_tab_splice_selection(tab);
+  else if (g_strcmp0(action_name, "move_up") == 0) trout_tab_move_up_selection(tab);
+  else if (g_strcmp0(action_name, "splice_current_directory") == 0) trout_tab_splice_current_directory(tab);
   gtk_popover_popdown(GTK_POPOVER(popover));
 }
 

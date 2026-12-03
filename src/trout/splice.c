@@ -117,14 +117,30 @@ trout_splice_directories(GPtrArray *directories, GString *messages)
 }
 
 static void
-trout_tab_splice_selection(trout_tab *tab)
+trout_tab_splice_directories(trout_tab *tab, GPtrArray *directories)
 {
-  GPtrArray *directories;
   GString *messages;
-  directories = trout_tab_selection_files(tab);
   messages = g_string_new(0);
   trout_splice_directories(directories, messages);
   if (messages->len > 0) trout_tab_show_message(tab->root, messages->str);
   g_string_free(messages, TRUE);
+}
+
+static void
+trout_tab_splice_selection(trout_tab *tab)
+{
+  GPtrArray *directories;
+  directories = trout_tab_selection_files(tab);
+  trout_tab_splice_directories(tab, directories);
+  g_ptr_array_unref(directories);
+}
+
+static void
+trout_tab_splice_current_directory(trout_tab *tab)
+{
+  GPtrArray *directories;
+  directories = g_ptr_array_new_with_free_func(g_object_unref);
+  g_ptr_array_add(directories, g_object_ref(tab->context_file));
+  trout_tab_splice_directories(tab, directories);
   g_ptr_array_unref(directories);
 }

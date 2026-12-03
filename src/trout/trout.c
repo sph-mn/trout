@@ -1100,6 +1100,8 @@ trout_tab_show_error(GtkWidget *parent_widget, GError *error)
 
 #include "splice.c"
 
+#include "move_up.c"
+
 #include "file_operations.c"
 
 GtkWidget *
@@ -1132,6 +1134,32 @@ trout_tab_build_grid(trout_tab *tab)
   return grid;
 }
 
+static void
+trout_tab_enqueue_drop_files(trout_tab *tab, GFile *destination, GSList *files, trout_file_operation operation)
+{
+  GSList *file_node;
+  GFile *file;
+  GFile *target;
+  char *name;
+  GPtrArray *operations;
+  operations = g_ptr_array_new_with_free_func(trout_file_transfer_pair_destroy);
+  file_node = files;
+  while (file_node != 0) {
+    file = G_FILE(file_node->data);
+    name = g_file_get_basename(file);
+    if (name != 0) {
+      target = g_file_get_child(destination, name);
+      if (!g_file_equal(file, destination) && !g_file_equal(file, target))
+        g_ptr_array_add(operations, trout_file_transfer_pair_new(file, target));
+      g_object_unref(target);
+      g_free(name);
+    }
+    file_node = file_node->next;
+  }
+  if (operations->len > 0) trout_transfer_request_enqueue(tab->window, operations, operation);
+  else g_ptr_array_unref(operations);
+}
+
 gboolean
 trout_tab_on_drop(GtkDropTarget *drop_target, GValue *value, double x, double y, gpointer user_data)
 {
@@ -1147,7 +1175,7 @@ trout_tab_on_drop(GtkDropTarget *drop_target, GValue *value, double x, double y,
   if (destination == 0) return FALSE;
   file_list = g_value_get_boxed(value);
   files = gdk_file_list_get_files(file_list);
-  trout_tab_enqueue_files(tab, destination, files,
+  trout_tab_enqueue_drop_files(tab, destination, files,
       gdk_drop_get_drag(drop) != 0 ? trout_file_operation_move : trout_file_operation_copy);
   g_slist_free(files);
   return TRUE;
