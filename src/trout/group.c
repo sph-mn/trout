@@ -236,6 +236,7 @@ trout_tab_group_selection(trout_tab *tab)
   gtk_box_append(GTK_BOX(content), buttons);
   gtk_window_set_child(GTK_WINDOW(dialog), content);
   gtk_window_set_default_widget(GTK_WINDOW(dialog), dialog_data->group_button);
+  gtk_window_set_focus(GTK_WINDOW(dialog), dialog_data->entry);
   gtk_window_present(GTK_WINDOW(dialog));
   gtk_widget_grab_focus(dialog_data->entry);
 }

@@ -840,6 +840,7 @@ static void
 trout_packed_view_band_select(TroutPackedView *view)
 {
   GtkBitset *selected = gtk_bitset_new_empty();
+  GtkBitset *current;
   GtkBitset *mask;
   double x = view->band_pointer_x + trout_packed_view_offset(view->hadjustment);
   double y = view->band_pointer_y + trout_packed_view_offset(view->vadjustment);
@@ -870,10 +871,16 @@ trout_packed_view_band_select(TroutPackedView *view)
       if (lo > first) gtk_bitset_add_range(selected, first, lo - first);
     }
   }
-  if (view->band_modifiers & GDK_CONTROL_MASK) gtk_bitset_difference(selected, view->band_initial);
-  else if (view->band_modifiers & GDK_SHIFT_MASK) gtk_bitset_union(selected, view->band_initial);
+  if (view->band_modifiers & GDK_CONTROL_MASK) {
+    current = gtk_bitset_copy(view->band_initial);
+    gtk_bitset_difference(current, selected);
+    gtk_bitset_unref(selected);
+    selected = current;
+  } else if (view->band_modifiers & GDK_SHIFT_MASK) gtk_bitset_union(selected, view->band_initial);
   mask = gtk_bitset_new_range(0, view->cells->len);
-  gtk_selection_model_set_selection(view->model, selected, mask);
+  current = gtk_selection_model_get_selection(view->model);
+  if (!gtk_bitset_equals(selected, current)) gtk_selection_model_set_selection(view->model, selected, mask);
+  gtk_bitset_unref(current);
   gtk_bitset_unref(mask);
   gtk_bitset_unref(selected);
   gtk_widget_queue_draw(GTK_WIDGET(view));
@@ -908,6 +915,12 @@ trout_packed_view_stop_band(TroutPackedView *view)
   g_clear_pointer(&view->band_initial, gtk_bitset_unref);
   if (view->band_active) {
     view->band_active = FALSE;
+    view->tab->selection_band_active = FALSE;
+    if (view->model_handler != 0) {
+      trout_tab_update_status(view->tab);
+      if (trout_window_get_current_tab(view->tab->window) == view->tab)
+        trout_window_update_custom_actions(view->tab->window);
+    }
     gtk_widget_queue_draw(GTK_WIDGET(view));
     if (view->geometry_dirty) gtk_widget_queue_allocate(GTK_WIDGET(view));
   }
@@ -939,6 +952,7 @@ trout_packed_view_band_update(GtkGestureDrag *gesture, double dx, double dy, gpo
   if (!view->band_active) {
     if (dx * dx + dy * dy < 16) return;
     view->band_active = TRUE;
+    view->tab->selection_band_active = TRUE;
     gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
     view->band_scroll_source = g_timeout_add(50, trout_packed_view_band_scroll, view);
   }

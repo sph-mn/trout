@@ -52,6 +52,7 @@ status_t trout_thumbnailer_stop(trout_thumbnailer *thumbnailer);
 void trout_thumbnailer_destroy(gpointer data);
 status_t trout_thumbnailer_schedule_directory(trout_thumbnailer *thumbnailer, GFile *directory, guint sort_order);
 status_t trout_thumbnailer_schedule_directory_info(trout_thumbnailer *thumbnailer, GFile *directory, trout_directory_snapshot *snapshot);
+status_t trout_thumbnailer_refresh_directory(trout_thumbnailer *thumbnailer, GFile *directory);
 gboolean trout_thumbnailer_file_info_is_thumbnailable(trout_thumbnailer *thumbnailer, GFileInfo *file_info);
 status_t trout_thumbnailer_bind_picture(trout_thumbnailer *thumbnailer, GFileInfo *info, GtkPicture *picture);
 void trout_thumbnailer_unbind_picture(trout_thumbnailer *thumbnailer, GtkPicture *picture);

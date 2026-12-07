@@ -153,8 +153,10 @@ trout_tab_selection_changed(GtkSelectionModel *model, guint position, guint coun
   trout_tab *tab;
   tab = user_data;
   g_clear_pointer(&tab->applicable_actions, g_hash_table_unref);
-  trout_tab_update_status(tab);
-  if (trout_window_get_current_tab(tab->window) == tab) trout_window_update_custom_actions(tab->window);
+  if (!tab->selection_band_active) {
+    trout_tab_update_status(tab);
+    if (trout_window_get_current_tab(tab->window) == tab) trout_window_update_custom_actions(tab->window);
+  }
   (void)model;
   (void)position;
   (void)count;
@@ -275,6 +277,7 @@ trout_tab_refresh_directory_snapshot(trout_tab *tab)
   GFileInfo *retained;
   GFile *file;
   GPtrArray *files;
+  GHashTable *seen_files;
   trout_directory_snapshot *old = tab->directory_snapshot;
   trout_directory_snapshot *snapshot;
   guint item_count = g_list_model_get_n_items(G_LIST_MODEL(tab->directory_list));
@@ -287,9 +290,16 @@ trout_tab_refresh_directory_snapshot(trout_tab *tab)
   tab->directory_refresh_immediate = FALSE;
   tab->directory_initialized = TRUE;
   files = g_ptr_array_new_full(item_count, g_object_unref);
+  seen_files = g_hash_table_new_full(g_file_hash, (GEqualFunc)g_file_equal, g_object_unref, 0);
   for (index = 0; index < item_count; index += 1) {
     info = g_list_model_get_item(G_LIST_MODEL(tab->directory_list), index);
     file = G_FILE(g_file_info_get_attribute_object(info, "standard::file"));
+    if (file != 0 && g_hash_table_contains(seen_files, file)) {
+      unchanged = FALSE;
+      g_object_unref(info);
+      continue;
+    }
+    if (file != 0) g_hash_table_add(seen_files, g_object_ref(file));
     position = old != 0 && file != 0 ? GPOINTER_TO_UINT(g_hash_table_lookup(old->positions, file)) : 0;
     if (position != 0 && trout_file_info_display_equal(info, g_ptr_array_index(old->files, position - 1))) {
       retained = g_object_ref(g_ptr_array_index(old->files, position - 1));
@@ -300,6 +310,7 @@ trout_tab_refresh_directory_snapshot(trout_tab *tab)
       has_thumbnailable_files = TRUE;
     g_ptr_array_add(files, info);
   }
+  g_hash_table_unref(seen_files);
   if (unchanged) {
     g_ptr_array_unref(files);
     snapshot = trout_directory_snapshot_ref(old);

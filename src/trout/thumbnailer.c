@@ -19,7 +19,7 @@
 #define trout_thumbnail_kind_raw 2
 #define trout_thumbnail_kind_video 3
 #define trout_thumbnail_task_scan 4
-#define trout_thumbnail_jpeg_quality "13"
+#define trout_thumbnail_jpeg_quality "15"
 #define trout_thumbnail_texture_budget G_GUINT64_CONSTANT(1900000000)
 #define trout_directory_metadata_budget G_GUINT64_CONSTANT(100000000)
 #define trout_thumbnail_preload_limit (trout_thumbnail_texture_budget / (4 * trout_thumbnail_max_size * trout_thumbnail_max_size))
@@ -57,9 +57,11 @@ struct trout_thumbnail_directory_scan {
   GPtrArray *preload_files;
   guint64 source_modified;
   guint pending_generations;
+  guint sort_order;
   gboolean scan_complete;
   gboolean index_ready;
   gboolean succeeded;
+  gboolean rescan_requested;
 };
 
 typedef struct {
@@ -659,7 +661,7 @@ trout_thumbnailer_preload_files(trout_thumbnailer *thumbnailer, GPtrArray *files
 }
 
 static status_t
-trout_thumbnailer_schedule_directory_files(trout_thumbnailer *thumbnailer, GFile *directory, GPtrArray *file_infos, guint sort_order)
+trout_thumbnailer_schedule_directory_files(trout_thumbnailer *thumbnailer, GFile *directory, GPtrArray *file_infos, guint sort_order, gboolean refresh)
 {
   trout_thumbnail_task *task;
   trout_thumbnail_directory_scan *scan;
@@ -675,6 +677,7 @@ trout_thumbnailer_schedule_directory_files(trout_thumbnailer *thumbnailer, GFile
   }
   scan = g_hash_table_lookup(thumbnailer->directory_scans, path);
   if (scan != 0) {
+    if (refresh) scan->rescan_requested = TRUE;
     if (file_infos != 0) {
       if (scan->index_ready) {
         index = g_hash_table_lookup(thumbnailer->directory_files, path);
@@ -691,6 +694,7 @@ trout_thumbnailer_schedule_directory_files(trout_thumbnailer *thumbnailer, GFile
   }
   scan = g_new0(trout_thumbnail_directory_scan, 1);
   scan->succeeded = TRUE;
+  scan->sort_order = sort_order;
   g_hash_table_insert(thumbnailer->directory_scans, g_strdup(path), scan);
   task = g_new0(trout_thumbnail_task, 1);
   task->thumbnailer = thumbnailer;
@@ -713,13 +717,19 @@ trout_thumbnailer_schedule_directory_files(trout_thumbnailer *thumbnailer, GFile
 status_t
 trout_thumbnailer_schedule_directory(trout_thumbnailer *thumbnailer, GFile *directory, guint sort_order)
 {
-  return trout_thumbnailer_schedule_directory_files(thumbnailer, directory, 0, sort_order);
+  return trout_thumbnailer_schedule_directory_files(thumbnailer, directory, 0, sort_order, FALSE);
 }
 
 status_t
 trout_thumbnailer_schedule_directory_info(trout_thumbnailer *thumbnailer, GFile *directory, trout_directory_snapshot *snapshot)
 {
-  return trout_thumbnailer_schedule_directory_files(thumbnailer, directory, snapshot->files, snapshot->sort_order);
+  return trout_thumbnailer_schedule_directory_files(thumbnailer, directory, snapshot->files, snapshot->sort_order, FALSE);
+}
+
+status_t
+trout_thumbnailer_refresh_directory(trout_thumbnailer *thumbnailer, GFile *directory)
+{
+  return trout_thumbnailer_schedule_directory_files(thumbnailer, directory, 0, trout_sort_name_descending, TRUE);
 }
 
 status_t
@@ -900,10 +910,13 @@ void
 trout_thumbnailer_finish_directory_scan(trout_thumbnailer *thumbnailer, char *directory_path, gboolean generation_finished, gboolean succeeded)
 {
   trout_thumbnail_directory_scan *scan;
+  trout_thumbnail_task *task;
   char *cache_directory_path;
   guint64 source_modified;
+  int error;
   cache_directory_path = 0;
   source_modified = 0;
+  task = 0;
   g_mutex_lock(&thumbnailer->mutex);
   scan = g_hash_table_lookup(thumbnailer->directory_scans, directory_path);
   if (scan != 0) {
@@ -919,7 +932,21 @@ trout_thumbnailer_finish_directory_scan(trout_thumbnailer *thumbnailer, char *di
         cache_directory_path = g_strdup(scan->cache_directory_path);
         source_modified = scan->source_modified;
       }
-      g_hash_table_remove(thumbnailer->directory_scans, directory_path);
+      if (scan->rescan_requested && !thumbnailer->stopping) {
+        g_clear_pointer(&scan->cache_directory_path, g_free);
+        scan->source_modified = 0;
+        scan->scan_complete = FALSE;
+        scan->index_ready = FALSE;
+        scan->succeeded = TRUE;
+        scan->rescan_requested = FALSE;
+        task = g_new0(trout_thumbnail_task, 1);
+        task->thumbnailer = thumbnailer;
+        task->file = g_file_new_for_path(directory_path);
+        task->path = g_strdup(directory_path);
+        task->kind = trout_thumbnail_task_scan;
+        task->sort_order = scan->sort_order;
+        task->pool_task.f = trout_thumbnailer_task_run;
+      } else g_hash_table_remove(thumbnailer->directory_scans, directory_path);
     }
   }
   g_mutex_unlock(&thumbnailer->mutex);
@@ -928,6 +955,13 @@ trout_thumbnailer_finish_directory_scan(trout_thumbnailer *thumbnailer, char *di
       g_debug("Could not set thumbnail cache directory mtime %s: %s", cache_directory_path, g_strerror(errno));
     }
     g_free(cache_directory_path);
+  }
+  if (task != 0) {
+    error = sph_thread_pool_enqueue(&thumbnailer->pool, &task->pool_task);
+    if (error != 0) {
+      trout_thumbnailer_finish_directory_scan(thumbnailer, directory_path, FALSE, FALSE);
+      trout_thumbnailer_task_destroy(task);
+    }
   }
 }
 

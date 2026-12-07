@@ -1008,6 +1008,13 @@ trout_transfer_request_complete(GObject *source, GAsyncResult *result, gpointer 
   request = user_data;
   error = 0;
   outcome = g_task_propagate_int(G_TASK(result), &error);
+  if (request->operation == trout_file_operation_copy || request->operation == trout_file_operation_move) {
+    trout_file_transfer_pair *pair = g_ptr_array_index(request->operations, 0);
+    GFile *directory = g_file_get_parent(trout_file_transfer_pair_get_destination(pair));
+    if (trout_thumbnailer_refresh_directory(request->window->thumbnailer, directory) != trout_status_success)
+      g_debug("Could not refresh target directory thumbnails");
+    g_object_unref(directory);
+  }
   if (request->collision.dialog != 0) {
     GtkWidget *dialog = request->collision.dialog;
     request->collision.dialog = 0;

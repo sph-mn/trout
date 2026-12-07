@@ -21,7 +21,6 @@
 #define trout_zoom_level_initial 0
 #define trout_zoom_level_step 1
 #define trout_zoom_save_delay_milliseconds 5000
-#define trout_action_button_update_delay_milliseconds 500
 #define trout_directory_refresh_interval_milliseconds 1000
 #define trout_action_appearance_context 1
 #define trout_action_appearance_button 2
@@ -80,7 +79,7 @@ struct trout_window {
   GtkWidget *notebook;
   GtkWidget *location_box;
   GtkWidget *custom_action_box;
-  guint custom_action_timeout_id;
+  guint custom_action_update_source_id;
   GtkWidget *hidden_button;
   GtkWidget *action_popover;
   GtkWidget *sort_buttons[trout_sort_order_count];
@@ -141,6 +140,7 @@ struct trout_tab {
   GCancellable *properties_cancellable;
   guint typeahead_timeout_id;
   gboolean drag_started;
+  gboolean selection_band_active;
   gboolean directory_recovery_pending;
   gboolean directory_dirty;
   gboolean directory_initialized;
@@ -305,7 +305,7 @@ gboolean trout_tab_complete_location_idle(gpointer user_data);
 void trout_tab_cancel_location_completion(trout_tab *tab);
 void trout_window_update_custom_actions(trout_window *window);
 void trout_window_apply_custom_actions(trout_window *window);
-gboolean trout_window_update_custom_actions_timeout(gpointer user_data);
+gboolean trout_window_update_custom_actions_idle(gpointer user_data);
 void trout_window_destroy(gpointer user_data);
 gboolean trout_action_matches_file(trout_action *action, GFileInfo *file_info);
 gboolean trout_action_matches_selection(trout_action *action, trout_tab *tab);
@@ -823,17 +823,19 @@ trout_action_make_button(trout_action *action, trout_window *window, GtkWidget *
 void
 trout_window_update_custom_actions(trout_window *window)
 {
-  if (window->custom_action_timeout_id != 0) g_source_remove(window->custom_action_timeout_id);
-  window->custom_action_timeout_id = g_timeout_add(trout_action_button_update_delay_milliseconds, trout_window_update_custom_actions_timeout, window);
+  if (window->custom_action_update_source_id == 0)
+    window->custom_action_update_source_id = g_idle_add(trout_window_update_custom_actions_idle, window);
 }
 
 gboolean
-trout_window_update_custom_actions_timeout(gpointer user_data)
+trout_window_update_custom_actions_idle(gpointer user_data)
 {
   trout_window *window;
+  trout_tab *tab;
   window = user_data;
-  window->custom_action_timeout_id = 0;
-  trout_window_apply_custom_actions(window);
+  window->custom_action_update_source_id = 0;
+  tab = trout_window_get_current_tab(window);
+  if (tab == 0 || !tab->selection_band_active) trout_window_apply_custom_actions(window);
   return FALSE;
 }
 
@@ -857,7 +859,7 @@ trout_window_destroy(gpointer user_data)
 {
   trout_window *window;
   window = user_data;
-  if (window->custom_action_timeout_id != 0) g_source_remove(window->custom_action_timeout_id);
+  if (window->custom_action_update_source_id != 0) g_source_remove(window->custom_action_update_source_id);
   g_free(window);
 }
 

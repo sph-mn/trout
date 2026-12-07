@@ -677,6 +677,7 @@ trout_tab_rename_context_file(trout_tab *tab)
   gtk_box_append(GTK_BOX(content), buttons);
   gtk_window_set_child(GTK_WINDOW(dialog), content);
   gtk_window_set_default_widget(GTK_WINDOW(dialog), rename_button);
+  gtk_window_set_focus(GTK_WINDOW(dialog), entry);
   gtk_window_present(GTK_WINDOW(dialog));
   gtk_widget_grab_focus(entry);
 }
@@ -929,28 +930,24 @@ trout_tab_append_context_menu(trout_tab *tab, GtkWidget *popover, GtkWidget *men
     } while (directories_selected && gtk_bitset_iter_next(&iterator, &position));
   }
   gtk_bitset_unref(selection);
-  button = trout_tab_make_context_button("Copy", "copy", tab, popover);
+  button = trout_tab_make_context_button("Cut", "cut", tab, popover);
   gtk_widget_set_sensitive(button, has_selection);
   gtk_box_append(GTK_BOX(menu_items), button);
-  button = trout_tab_make_context_button("Cut", "cut", tab, popover);
+  button = trout_tab_make_context_button("Copy", "copy", tab, popover);
   gtk_widget_set_sensitive(button, has_selection);
   gtk_box_append(GTK_BOX(menu_items), button);
   if (tab->context_file_is_directory) gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Paste", "paste", tab, popover));
   if (has_context_entry) {
     gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Rename", "rename", tab, popover));
-    button = trout_tab_make_context_button("Delete", "delete", tab, popover);
-    gtk_widget_set_sensitive(button, has_selection);
-    gtk_box_append(GTK_BOX(menu_items), button);
   }
-  gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Properties", "properties", tab, popover));
   if (has_context_entry && has_selection) {
+    gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Group", "group", tab, popover));
+    if (directories_selected) gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Splice", "splice", tab, popover));
     button = trout_tab_make_context_button("Move Up", "move_up", tab, popover);
     parent_directory = g_file_get_parent(tab->directory);
     gtk_widget_set_sensitive(button, parent_directory != 0);
     g_clear_object(&parent_directory);
     gtk_box_append(GTK_BOX(menu_items), button);
-    gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Group", "group", tab, popover));
-    if (directories_selected) gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Splice", "splice", tab, popover));
   } else if (!has_context_entry) {
     button = trout_tab_make_context_button("Splice", "splice_current_directory", tab, popover);
     parent_directory = g_file_get_parent(tab->context_file);
@@ -958,6 +955,12 @@ trout_tab_append_context_menu(trout_tab *tab, GtkWidget *popover, GtkWidget *men
     g_clear_object(&parent_directory);
     gtk_box_append(GTK_BOX(menu_items), button);
   }
+  if (has_context_entry) {
+    button = trout_tab_make_context_button("Delete", "delete", tab, popover);
+    gtk_widget_set_sensitive(button, has_selection);
+    gtk_box_append(GTK_BOX(menu_items), button);
+  }
+  gtk_box_append(GTK_BOX(menu_items), trout_tab_make_context_button("Properties", "properties", tab, popover));
   actions = g_object_get_data(G_OBJECT(tab->window->application), "trout_actions");
   action_index = 0;
   has_custom_actions = FALSE;
@@ -989,6 +992,7 @@ trout_tab_context_action(GtkButton *button, gpointer user_data)
   tab = user_data;
   action_name = g_object_get_data(G_OBJECT(button), "trout_context_action");
   popover = g_object_get_data(G_OBJECT(button), "trout_context_popover");
+  gtk_popover_popdown(GTK_POPOVER(popover));
   if (g_strcmp0(action_name, "copy") == 0) trout_tab_copy_selection(tab, FALSE);
   else if (g_strcmp0(action_name, "cut") == 0) trout_tab_copy_selection(tab, TRUE);
   else if (g_strcmp0(action_name, "paste") == 0) trout_tab_paste(tab, tab->context_file_is_directory ? tab->context_file : tab->directory);
@@ -999,7 +1003,6 @@ trout_tab_context_action(GtkButton *button, gpointer user_data)
   else if (g_strcmp0(action_name, "splice") == 0) trout_tab_splice_selection(tab);
   else if (g_strcmp0(action_name, "move_up") == 0) trout_tab_move_up_selection(tab);
   else if (g_strcmp0(action_name, "splice_current_directory") == 0) trout_tab_splice_current_directory(tab);
-  gtk_popover_popdown(GTK_POPOVER(popover));
 }
 
 void
