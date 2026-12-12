@@ -384,12 +384,14 @@ trout_tab_rename_accept(GtkWidget *widget, gpointer user_data)
 {
   trout_rename_dialog *rename_data;
   GtkWidget *dialog;
+  GtkWidget *page;
   GtkRoot *owner;
-  GPtrArray *operations;
-  trout_file_transfer_pair *pair;
+  trout_tab *tab;
   trout_window *window;
+  GFile *destination;
   GError *error;
   char *name;
+  int index;
   rename_data = user_data;
   dialog = GTK_WIDGET(gtk_widget_get_root(widget));
   name = g_strdup(gtk_editable_get_text(GTK_EDITABLE(rename_data->entry)));
@@ -398,19 +400,21 @@ trout_tab_rename_accept(GtkWidget *widget, gpointer user_data)
     if (owner != 0) {
       window = g_object_get_data(G_OBJECT(owner), "trout_window");
       error = 0;
-      pair = trout_file_transfer_pair_new_rename(rename_data->source, name, &error);
-      if (pair == 0) {
+      destination = g_file_set_display_name(rename_data->source, name, 0, &error);
+      if (destination == 0) {
         if (error != 0) {
           trout_tab_show_error(rename_data->owner_widget, error);
           g_error_free(error);
         }
       } else {
-        if (g_file_equal(trout_file_transfer_pair_get_source(pair), trout_file_transfer_pair_get_destination(pair))) trout_file_transfer_pair_destroy(pair);
-        else {
-          operations = g_ptr_array_new_with_free_func(trout_file_transfer_pair_destroy);
-          g_ptr_array_add(operations, pair);
-          trout_transfer_request_enqueue(window, operations, trout_file_operation_rename);
+        index = 0;
+        while (index < gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook))) {
+          page = gtk_notebook_get_nth_page(GTK_NOTEBOOK(window->notebook), index);
+          tab = g_object_get_data(G_OBJECT(page), "trout_tab");
+          trout_tab_refresh_directory_after_rename(tab, rename_data->source, destination);
+          index += 1;
         }
+        g_object_unref(destination);
         gtk_window_destroy(GTK_WINDOW(dialog));
       }
     }
